@@ -11,6 +11,7 @@ import (
 	"querylynx/internal/agent/intent"
 	"querylynx/internal/agent/sql"
 	"querylynx/internal/connector"
+	"querylynx/internal/executor/protocol"
 	"querylynx/internal/rag"
 	"querylynx/internal/schema"
 )
@@ -89,6 +90,42 @@ func TestPipelineRepairsSQL(t *testing.T) {
 	}
 	if !slices.Equal(failedStages, []string{"validation", "execution"}) {
 		t.Errorf("failed stages %q, want validation then execution", failedStages)
+	}
+}
+
+func TestPipelineStopsOnNonRetryableError(t *testing.T) {
+	const slow = "SELECT pg_sleep(60)"
+	responses := []string{`["vehicles"]`, slow}
+	var generations int
+	model := modelFunc(func(_ context.Context, _ string) (string, error) {
+		if generations >= len(responses) {
+			t.Fatalf("unexpected model call %d: a timeout must not trigger regeneration", generations+1)
+		}
+		generations++
+		return responses[generations-1], nil
+	})
+	var executions int
+	exec := executorFunc(func(_ context.Context, _, _ string) (connector.Result, error) {
+		executions++
+		return connector.Result{}, &protocol.ToolError{Code: "timeout", Message: "stopped at 30s", Retryable: false}
+	})
+
+	pipeline := &agent.Pipeline{
+		ConnectionID: "fleet",
+		Dialect:      "postgres",
+		Schema:       schema.Schema{Tables: []schema.Table{{Name: "vehicles"}}},
+		Intent:       intent.NewStub(),
+		Router:       rag.NewLLMRouter(model),
+		Generator:    sql.NewGenerator(model),
+		Executor:     exec,
+	}
+	answer, err := pipeline.Run(t.Context(), "How many vehicles?")
+	var te *protocol.ToolError
+	if !errors.As(err, &te) || te.Code != "timeout" {
+		t.Fatalf("want the timeout ToolError, got %v", err)
+	}
+	if answer.Attempts != 1 || executions != 1 {
+		t.Errorf("attempts %d, executions %d; want 1 each", answer.Attempts, executions)
 	}
 }
 

@@ -15,7 +15,7 @@ test:
 
 test-postgres:
 	@test -n "$$QUERYLYNX_TEST_DSN" || { echo "Set QUERYLYNX_TEST_DSN to the read-only fleet fixture connection."; exit 1; }
-	go test -count=1 -v -run '^TestPostgresFleet$$' ./internal/executor
+	go test -count=1 -v -run '^TestPostgres' ./internal/executor ./internal/connector/postgres
 
 # Terminal 1: start the MCP Executor (owns DB connections + security boundary).
 run-executor:

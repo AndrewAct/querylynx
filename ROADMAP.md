@@ -39,6 +39,16 @@ Later on 2026-12-04, the fixture gained catalog comments, `vehicles.status`, and
 passed against a fresh local PostgreSQL 17 database. The Neon demo still has the
 earlier fixture, so its `make test-postgres` run fails until the demo is reloaded.
 
+Also on 2026-12-04, one `connector.ExecutionPolicy` replaced the hard-coded limits
+(statement and discovery timeouts default to 30s, set in the database session).
+Failures are classified (`timeout`, `canceled`, `rejected`, `read_only_violation`,
+`query_error`, `connection_error`) and reach MCP clients as structured errors with
+`retryable` and `hint`; the `ask` pipeline no longer regenerates after a
+non-retryable error. Against local PostgreSQL 17, a canceled caller's query left
+`pg_stat_activity` within 0.1s. A SIGKILLed client's query kept running past 3s
+until `client_connection_check_interval` was set; with it, the query stopped in 1.0s.
+A DELETE inside a CTE passed the guard and was refused by the read-only transaction.
+
 ## Phase 0 — Finish the Postgres slice (now)
 
 - [x] Add a fixed, disposable fleet fixture with reference SQL and expected
@@ -52,25 +62,24 @@ earlier fixture, so its `make test-postgres` run fails until the demo is reloade
 - [ ] Ask the seven questions through the existing CLI with a real LLM. Compare
       returned values with the reference answers and record the model, generated
       SQL, attempts, and results. Allow equivalent SQL that returns the expected data.
-- [ ] Replace hard-coded timeouts with one execution policy: configurable, ~30s
+- [x] Replace hard-coded timeouts with one execution policy: configurable, ~30s
       default, set in the database session, with a structured timeout error.
       Verify that cancellation stops the backend query (`pg_stat_activity`).
-- [ ] Verify write rejection end to end.
+- [x] Verify write rejection end to end, including a write the guard admits.
 - [ ] Enforce a hard returned-row cap and report truncation. Cover nested LIMIT,
       LIMIT in literals, and explicitly oversized LIMIT; current regex injection
       and unbounded row accumulation do not enforce a cap.
-- [ ] Bound schema discovery: current exact per-table COUNT and per-column DISTINCT
-      sampling bypass the execution timeout. Make costly statistics/samples optional
-      and apply an explicit discovery timeout.
+- [ ] Bound schema discovery cost: it now runs in one read-only transaction under
+      the discovery timeout, but still issues an exact COUNT per table and a DISTINCT
+      sample per column. Use catalog estimates and make samples optional.
 - [x] Define CI steps for build, vet, unit tests, and Postgres integration checks.
 - [ ] Verify the workflow on GitHub and fix any failures exposed by it.
 
 **Done when:** another developer can reproduce the run; reference results match;
 execution-control checks pass. SQL execution success alone is not correctness.
 
-**Next action:** finish the execution policy (configurable timeouts with a ~30s
-default, a structured timeout error, database-side statement timeout, verified
-cancellation), then the hard row cap and bounded discovery.
+**Next action:** enforce the hard row cap with a truncation flag, then bound
+discovery cost. Then start Phase 1 with the comparison document.
 
 ## Phase 1 — Local binary in two agents
 

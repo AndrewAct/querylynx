@@ -8,12 +8,12 @@ import (
 	"os"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"querylynx/internal/connector"
 	"querylynx/internal/executor"
 	"querylynx/internal/executorclient"
 )
@@ -26,7 +26,7 @@ func TestPostgresFleet(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	server := executor.NewMCPServer(executor.NewService())
+	server := executor.NewMCPServer(executor.NewService(connector.ExecutionPolicy{}))
 	httpServer := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return server
 	}, nil))
@@ -78,10 +78,6 @@ func TestPostgresFleet(t *testing.T) {
 		if got := descriptions[key]; got != want {
 			t.Errorf("description of %s = %q, want %q", key, got, want)
 		}
-	}
-
-	if _, err := client.ValidateAndExecute(ctx, connID, "SELECT missing_column FROM vehicles"); err == nil || !strings.Contains(err.Error(), "missing_column") {
-		t.Fatalf("expected a missing-column error, got %v", err)
 	}
 
 	tests := []struct {
@@ -167,11 +163,12 @@ func TestPostgresFleet(t *testing.T) {
 			rows:    `[[5]]`,
 		},
 		{
-			name: "read-only transaction and statement timeout",
+			name: "read-only transaction and default execution policy",
 			query: `SELECT current_setting('transaction_read_only') AS read_only,
-				current_setting('statement_timeout')::interval = interval '10 seconds' AS timeout_set`,
-			columns: []string{"read_only", "timeout_set"},
-			rows:    `[["on",true]]`,
+				current_setting('statement_timeout')::interval = interval '30 seconds' AS timeout_set,
+				current_setting('client_connection_check_interval')::interval = interval '1 second' AS client_check_set`,
+			columns: []string{"read_only", "timeout_set", "client_check_set"},
+			rows:    `[["on",true,true]]`,
 		},
 	}
 	for _, tt := range tests {

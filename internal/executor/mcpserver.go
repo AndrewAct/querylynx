@@ -2,9 +2,11 @@ package executor
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"querylynx/internal/connector"
 	"querylynx/internal/executor/protocol"
 )
 
@@ -38,18 +40,22 @@ func NewMCPServer(svc *Service) *mcp.Server {
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in protocol.IntrospectInput) (*mcp.CallToolResult, any, error) {
 		sc, err := svc.Introspect(ctx, in.ConnectionID)
 		if err != nil {
-			return nil, nil, err
+			return toolError(err)
 		}
 		return nil, protocol.IntrospectOutput{Schema: sc}, nil
 	})
 
+	executeDesc := fmt.Sprintf("Validate (allowlist + LIMIT injection) and read-only-execute a query. "+
+		"This is the security boundary. The database stops a query after %v. A failure returns "+
+		"error.code, error.retryable, and error.hint: rewrite the query only when retryable is true.",
+		svc.Policy().StatementTimeout)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        protocol.ToolValidateAndExecute,
-		Description: "Validate (allowlist + LIMIT injection) and read-only-execute a query. This is the security boundary.",
+		Description: executeDesc,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in protocol.ValidateAndExecuteInput) (*mcp.CallToolResult, any, error) {
 		res, err := svc.ValidateAndExecute(ctx, in.ConnectionID, in.Query)
 		if err != nil {
-			return nil, nil, err
+			return toolError(err)
 		}
 		return nil, protocol.ValidateAndExecuteOutput{Result: res}, nil
 	})
@@ -65,4 +71,22 @@ func NewMCPServer(svc *Service) *mcp.Server {
 	})
 
 	return s
+}
+
+// toolError reports a classified query failure as structured JSON with IsError
+// set, so a host model sees the code, retryability, and hint rather than a bare
+// driver message. Unclassified errors (bad connection id, bad input) stay plain.
+func toolError(err error) (*mcp.CallToolResult, any, error) {
+	qe, ok := connector.AsQueryError(err)
+	if !ok {
+		return nil, nil, err
+	}
+	return &mcp.CallToolResult{IsError: true}, protocol.ErrorOutput{Error: protocol.ToolError{
+		Code:      string(qe.Code),
+		Message:   qe.Error(),
+		Retryable: qe.Retryable(),
+		Hint:      qe.Hint(),
+		ElapsedMS: qe.Elapsed.Milliseconds(),
+		TimeoutMS: qe.Timeout.Milliseconds(),
+	}}, nil
 }

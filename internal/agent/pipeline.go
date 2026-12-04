@@ -7,22 +7,28 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 
 	"querylynx/internal/agent/intent"
 	"querylynx/internal/agent/sql"
 	"querylynx/internal/connector"
+	"querylynx/internal/executor/protocol"
 	"querylynx/internal/prompt"
 	"querylynx/internal/rag"
 	"querylynx/internal/schema"
 )
 
+// The executor's ExecutionPolicy owns query time: the database stops a query
+// at the statement timeout (default 30s) and returns a classified error. The
+// client-side execTimeout only guards against a hung transport, so it sits
+// above that default; totalSLA leaves room for one slow query plus model calls.
 const (
-	totalSLA     = 30 * time.Second
+	totalSLA     = 90 * time.Second
 	routeTimeout = 15 * time.Second
 	genTimeout   = 15 * time.Second
-	execTimeout  = 10 * time.Second
+	execTimeout  = 45 * time.Second
 	maxAttempts  = 3
 )
 
@@ -111,6 +117,11 @@ func (p *Pipeline) Run(ctx context.Context, question string) (*Answer, error) {
 		res, lat, eerr := p.execute(ctx, query)
 		if eerr != nil {
 			p.record(ans, "execution", map[string]any{"attempt": attempt}, lat, eerr)
+			if !retryable(eerr) {
+				// A timeout or a refused write will not be fixed by another
+				// generation; rerunning an expensive query only repeats the cost.
+				return ans, fmt.Errorf("agent: query failed and is not retryable: %w", eerr)
+			}
 			priorErr = eerr.Error()
 			continue
 		}
@@ -157,6 +168,19 @@ func (p *Pipeline) record(ans *Answer, name string, output any, latencyMS int64,
 		st.Error = err.Error()
 	}
 	ans.Explainability.Stages = append(ans.Explainability.Stages, st)
+}
+
+// retryable reports whether regenerating the SQL can fix err. Errors without a
+// classification keep the default of letting the model try again.
+func retryable(err error) bool {
+	var te *protocol.ToolError
+	if errors.As(err, &te) {
+		return te.Retryable
+	}
+	if qe, ok := connector.AsQueryError(err); ok {
+		return qe.Retryable()
+	}
+	return true
 }
 
 func newTraceID() string {

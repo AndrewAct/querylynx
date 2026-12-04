@@ -72,7 +72,8 @@ func (c *Client) CloseConnection(ctx context.Context, connectionID string) error
 }
 
 // call invokes a tool, surfaces tool-level errors (IsError) as Go errors, and
-// decodes the structured JSON output into Out.
+// decodes the structured JSON output into Out. A classified failure comes back
+// as a *protocol.ToolError, so callers can check Retryable with errors.As.
 func call[Out any](ctx context.Context, c *Client, name string, args any) (Out, error) {
 	var out Out
 	res, err := c.session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
@@ -80,6 +81,10 @@ func call[Out any](ctx context.Context, c *Client, name string, args any) (Out, 
 		return out, fmt.Errorf("executorclient: call %s: %w", name, err)
 	}
 	if res.IsError {
+		var failure protocol.ErrorOutput
+		if decodeStructured(res, &failure) == nil && failure.Error.Code != "" {
+			return out, &failure.Error
+		}
 		return out, fmt.Errorf("executor %s: %s", name, errorText(res))
 	}
 	if err := decodeStructured(res, &out); err != nil {

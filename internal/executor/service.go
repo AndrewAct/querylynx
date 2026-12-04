@@ -14,16 +14,21 @@ import (
 	"querylynx/internal/schema"
 )
 
-// Service holds one open Connector per registered connection_id.
+// Service holds one open Connector per registered connection_id. Every
+// connection it opens enforces the same ExecutionPolicy.
 type Service struct {
-	mu    sync.RWMutex
-	conns map[string]connector.Connector
+	mu     sync.RWMutex
+	conns  map[string]connector.Connector
+	policy connector.ExecutionPolicy
 }
 
-// NewService returns an empty Service.
-func NewService() *Service {
-	return &Service{conns: make(map[string]connector.Connector)}
+// NewService returns an empty Service; zero policy fields take defaults.
+func NewService(policy connector.ExecutionPolicy) *Service {
+	return &Service{conns: make(map[string]connector.Connector), policy: policy.WithDefaults()}
 }
+
+// Policy returns the execution limits applied to every connection.
+func (s *Service) Policy() connector.ExecutionPolicy { return s.policy }
 
 // OpenConnection opens a read-only connection for dialect/dsn and registers it
 // under connectionID. New() pings, so a bad DSN fails here with a clear error.
@@ -32,7 +37,7 @@ func (s *Service) OpenConnection(ctx context.Context, connectionID, dialect, dsn
 	if connectionID == "" {
 		return fmt.Errorf("executor: connection_id is required")
 	}
-	c, err := registry.New(ctx, dialect, connector.Config{DSN: dsn})
+	c, err := registry.New(ctx, dialect, connector.Config{DSN: dsn, Policy: s.policy})
 	if err != nil {
 		return err
 	}

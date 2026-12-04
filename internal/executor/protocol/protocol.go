@@ -56,6 +56,25 @@ type ValidateAndExecuteOutput struct {
 	Result connector.Result `json:"result"`
 }
 
+// ErrorOutput is the structured body of a failed tool call (IsError set). Hosts
+// read it as JSON text; executorclient decodes it into a *ToolError.
+type ErrorOutput struct {
+	Error ToolError `json:"error"`
+}
+
+// ToolError describes a classified failure so the caller can decide whether to
+// rewrite the query, stop, or tell the user what limit applied.
+type ToolError struct {
+	Code      string `json:"code" jsonschema:"timeout, canceled, rejected, read_only_violation, query_error, or connection_error"`
+	Message   string `json:"message"`
+	Retryable bool   `json:"retryable" jsonschema:"true when a corrected query is likely to succeed"`
+	Hint      string `json:"hint,omitempty"`
+	ElapsedMS int64  `json:"elapsed_ms,omitempty"`
+	TimeoutMS int64  `json:"timeout_ms,omitempty"`
+}
+
+func (e *ToolError) Error() string { return e.Code + ": " + e.Message }
+
 // CloseConnectionInput identifies the connection to close.
 type CloseConnectionInput struct {
 	ConnectionID string `json:"connection_id"`
