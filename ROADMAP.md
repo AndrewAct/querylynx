@@ -4,9 +4,14 @@ Updated: 2026-12-04. This file owns milestone status and next steps.
 
 ## Direction
 
-Give AI agents a reusable database capability through MCP: understand the schema,
-write a query, and get structured results through a controlled executor.
-The ambition is any database; support is earned one connector at a time.
+Give the agent a user already runs (Claude Code, Codex) answers from a database
+that the user can trust: catalog-sourced schema meaning, controlled read-only
+execution, a per-step trace of every question, and answer-correctness evaluation.
+QueryLynx complements general database MCP servers instead of competing on
+connector breadth; support for a database is earned one connector at a time.
+
+It ships as a local binary. The host agent launches it over stdio and writes the
+SQL with its own model; QueryLynx records each step. Nothing is hosted.
 
 First useful job: ask questions about a synthetic vehicle fleet—charging cost,
 trip distance, energy use—from the agent you already use.
@@ -47,7 +52,10 @@ earlier fixture, so its `make test-postgres` run fails until the demo is reloade
 - [ ] Ask the seven questions through the existing CLI with a real LLM. Compare
       returned values with the reference answers and record the model, generated
       SQL, attempts, and results. Allow equivalent SQL that returns the expected data.
-- [ ] Verify write rejection and timeout enforcement end to end.
+- [ ] Replace hard-coded timeouts with one execution policy: configurable, ~30s
+      default, set in the database session, with a structured timeout error.
+      Verify that cancellation stops the backend query (`pg_stat_activity`).
+- [ ] Verify write rejection end to end.
 - [ ] Enforce a hard returned-row cap and report truncation. Cover nested LIMIT,
       LIMIT in literals, and explicitly oversized LIMIT; current regex injection
       and unbounded row accumulation do not enforce a cap.
@@ -60,27 +68,46 @@ earlier fixture, so its `make test-postgres` run fails until the demo is reloade
 **Done when:** another developer can reproduce the run; reference results match;
 execution-control checks pass. SQL execution success alone is not correctness.
 
-**Next action:** confirm the first GitHub Actions run on the baseline PR. Reload
-the Neon demo with the current fixture, then run the CLI answer comparison and
-continue the remaining execution-control checks before cross-client verification.
+**Next action:** finish the execution policy (configurable timeouts with a ~30s
+default, a structured timeout error, database-side statement timeout, verified
+cancellation), then the hard row cap and bounded discovery.
 
-## Phase 1 — Use it from two agents
+## Phase 1 — Local binary in two agents
 
-- [ ] Configure named connections outside model-visible tool arguments; expose
-      only the schema context and query tools needed for the selected connection.
-      Default to loopback before external client testing; keep the initial setup
-      to a configured local connection rather than a multi-tenant connection service.
-- [ ] Let the host agent generate SQL; keep validation and execution in QueryLynx.
-      Keep HTTP for the first integration; add STDIO if client testing calls for it.
-- [ ] Document and verify the same workflow in Claude Code and Codex: discovery,
-      generation, results, and recovery from a query error. Define a local access
-      boundary before connecting clients; remote access needs authentication.
+- [ ] Publish a reproducible comparison with a general database MCP server
+      (`docs/`), covering write rejection, timeout, row cap, and truncation.
+- [ ] Merge the agent and executor commands into one `querylynx` binary with an
+      `mcp` subcommand over stdio; keep HTTP as optional `serve`. Test that stdio
+      mode writes nothing but protocol messages to stdout.
+- [ ] Configure named connections in local config with secrets from the
+      environment; tools take a connection name, never a DSN.
+- [ ] Add `querylynx doctor`: report the connection, and warn when the role can write.
+- [ ] Redesign tools so the trace builds itself: a required `question` on the
+      query tool, `describe_tables(tables, reason)`, and a `trace_id` plus result
+      metadata (elapsed, rows, truncated, error class) in every result.
+- [ ] Write traces as daily JSONL with row counts and a preview, 30-day retention,
+      and safe concurrent appends; add `querylynx trace` to list and replay them.
+- [ ] Verify the workflow in Claude Code and Codex: discovery, generation, results,
+      and recovery from a query error.
 
-**Done when:** both clients answer the same seven questions using one executor and
-connector implementation, with matched reference results and no QueryLynx LLM key.
-Compatibility claims name the clients/configurations actually tested.
+**Done when:** both clients answer the same seven questions through the local
+binary with matched reference results, no QueryLynx LLM key, and a readable trace
+for each question. Compatibility claims name the clients and versions tested.
 
-## Phase 2 — Prove a second database
+## Phase 2 — Prove answers and release
+
+- [ ] Run the golden questions headless through each host (`claude -p`,
+      `codex exec`) against the fixture; compare final results with reference
+      answers over repeated runs and report pass rates per host and model.
+- [ ] Add a `report_answer` tool and a CLI shortcut that append feedback events
+      to the trace log.
+- [ ] Release with GoReleaser to GitHub Releases and a Homebrew tap, plus a
+      checksummed curl installer. Gate releases on CI plus the local host evaluation.
+
+**Done when:** a new user installs with one command, connects a host agent, and
+gets the documented pass rate on the fixture.
+
+## Phase 3 — Prove a second database
 
 Choose one backend from an actual user's query need. Add its connector and reuse
 the Phase 1 workflow and result checks, adapting for dialect differences.
@@ -88,11 +115,21 @@ the Phase 1 workflow and result checks, adapting for dialect differences.
 **Done when:** the second backend works through the same MCP tools in both clients;
 backend-specific behavior stays in the connector.
 
+## Backlog (low priority)
+
+- `querylynx stats` (P50/P95 from local traces) and optional OTLP export.
+- Static HTML report for one trace; MCP progress notifications for long queries.
+- DuckDB as an optional local acceleration path.
+- A schema-documentation tool that drafts catalog comments for review.
+- A chart specification in results, rendered by clients that can draw.
+- Pluggable executor behind the existing `QueryExecutor` interface.
+- MCP sampling, once host clients support it, for orchestration without a key.
+
 ## Scope discipline
 
-The existing built-in agent is optional and can power a future standalone CLI.
+The built-in `ask` pipeline is a frozen fallback for the CLI without a host agent.
 Evaluation supports this product; it is not a separate Reliability Kit roadmap.
-Web UI, charts, voice, SaaS, extra providers, and additional backends stay deferred
+Web UI, hosting, voice, SaaS, extra providers, and additional backends stay deferred
 until a concrete user problem justifies them. Keep one active milestone.
 Retain the existing optional pipeline, but defer embedding routing and a real intent
 classifier until measurements justify them. Full-schema generation is sufficient
@@ -109,3 +146,12 @@ and stale phase plans from code comments when touching those modules.
   discovery and served over MCP, instead of a hand-written description file that
   drifts from the DDL. Add a curated overlay only for a demonstrated gap, with
   checks that flag notes whose columns were dropped, renamed, or retyped.
+- 2026-12-04: Complement general database MCP servers rather than compete on
+  connector breadth. A local test of one found writes accepted on a writable
+  role, no default timeout, and no row cap or truncation flag; its evaluations
+  check tool trajectory, not answers.
+- 2026-12-04: The host agent generates SQL and QueryLynx records the trace from
+  tool calls, instead of a second QueryLynx model layer that doubles latency, cost,
+  and prompt maintenance. `ask` stays as a frozen fallback.
+- 2026-12-04: Ship a local binary launched over stdio instead of hosting a service:
+  no login or tenancy, and data and traces stay on the user's machine.
