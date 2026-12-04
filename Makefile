@@ -3,10 +3,19 @@
 EXECUTOR_ADDR ?= :8081
 EXECUTOR_URL  ?= http://localhost:8081
 
-.PHONY: build run-executor run-agent supabase-setup lint vet fmt tidy
+.PHONY: build check run-executor run-agent supabase-setup lint vet test test-postgres fmt tidy
 
 build:
 	go build ./...
+
+check: build vet test
+
+test:
+	go test ./...
+
+test-postgres:
+	@test -n "$$QUERYLYNX_TEST_DSN" || { echo "Set QUERYLYNX_TEST_DSN to the read-only fleet fixture connection."; exit 1; }
+	go test -count=1 -v -run '^TestPostgresFleet$$' ./internal/executor
 
 # Terminal 1: start the MCP Executor (owns DB connections + security boundary).
 run-executor:

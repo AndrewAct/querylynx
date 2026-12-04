@@ -1,117 +1,107 @@
 # QueryLynx
 
-Ask your database from the AI agent you already use.
+[![CI](https://github.com/AndrewAct/querylynx/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AndrewAct/querylynx/actions/workflows/ci.yml)
 
-QueryLynx aims to provide database understanding and controlled query execution
-through MCP, across agents and database backends. Start with Postgres and useful
-questions about a synthetic vehicle fleet: charging cost, trip distance, energy use.
+Ask your database from the AI agent you already use. QueryLynx gives agents schema context and controlled SQL execution over MCP, starting with PostgreSQL.
 
-## Status and direction
+[Quickstart](#quickstart) · [Architecture](#architecture) · [Development](#development) · [Roadmap](ROADMAP.md)
 
-**Phase 0 is incomplete:** the implementation exists, but the first live database +
-LLM run is pending. External client compatibility has not been verified.
+**Current milestone:** verify Postgres query results and execution controls. The HTTP MCP executor and optional CLI are implemented. Claude Code and Codex setup and verification are tracked in [Phase 1](ROADMAP.md#phase-1--use-it-from-two-agents).
 
-- Implemented: Postgres `public` schema discovery, HTTP MCP executor, and an optional
-  CLI with Anthropic/OpenAI generation, retries, and per-stage traces.
-- Next: validate Postgres results and execution controls, then use the executor from
-  Claude Code and Codex, then add one database driven by real demand.
-- See [ROADMAP.md](ROADMAP.md) for acceptance criteria and [AGENTS.md](AGENTS.md)
-  for durable design decisions.
+## Quickstart
+
+Run five reference queries against a synthetic EV fleet over HTTP MCP. You'll need Go 1.25+, `psql`, and an empty Postgres database. Use [Neon](https://neon.com/docs/connect/connect-from-any-app) for a hosted demo. An empty local Postgres database works with the same fixture. This check needs no LLM key.
+
+### 1. Load the sample fleet
+
+If your `.env` already has a working `QUERYLYNX_TEST_DSN` for a seeded database, go to [Verify the results](#2-verify-the-results).
+
+Create a dedicated Neon project for the demo and copy the **direct** connection string for its database owner from **Connect**. From the repository root, initialize the local configuration file:
+
+```bash
+(umask 077; test -e .env || cp .env.example .env)
+```
+
+Set `QUERYLYNX_SEED_DSN` in `.env` to the owner URI in single quotes, keeping the TLS settings Neon provides. Git ignores `.env`. Then run:
+
+```bash
+(
+  . ./.env
+  psql "$QUERYLYNX_SEED_DSN" -X -v ON_ERROR_STOP=1 -f internal/executor/testdata/fleet.sql
+)
+```
+
+The [fixture](internal/executor/testdata/fleet.sql) creates three tables and the read-only role `querylynx_test_ro`. Load it into an empty demo database where that role has yet to be created.
+
+For Neon, initialize the role with a temporary password through `psql`:
+
+```bash
+(
+  . ./.env
+  temporary_password=$(openssl rand -hex 32) &&
+  printf "ALTER ROLE querylynx_test_ro PASSWORD '%s';\n" "$temporary_password" |
+    psql "$QUERYLYNX_SEED_DSN" -X -v ON_ERROR_STOP=1
+)
+```
+
+Reset the temporary password in the Neon Console under **Roles** and use the resulting password in step 2. For local Postgres, set the role password interactively with `psql "$QUERYLYNX_SEED_DSN" -X -c '\password querylynx_test_ro'`. [Neon password setup](https://neon.com/docs/manage/roles#set-a-first-password-on-a-role-created-with-sql)
+
+### 2. Verify the results
+
+Set `QUERYLYNX_TEST_DSN` in `.env` to the connection string for `querylynx_test_ro` on the same endpoint and database. Use the reader password you just set, URL-encoded where needed.
+
+```bash
+(
+  . ./.env
+  QUERYLYNX_TEST_DSN="$QUERYLYNX_TEST_DSN" make test-postgres
+)
+```
+
+The test starts the executor on loopback, discovers the schema, and checks exact results over MCP. A successful run ends with `PASS`.
+
+| Ask about the fleet | Expected answer |
+| --- | --- |
+| How many vehicles per model? | Model 3: 2, Model S: 1, Model Y: 1 |
+| Which vehicle added the most energy across charging sessions? | `FLEET-01`, 65 kWh |
+| What was the charging cost per location type? | Home: $7.75, public: $5.10, supercharger: $24.00 |
+| What was the average trip distance per model? | Model 3: 45 km, Model Y: 30 km |
+| Which vehicle took the most trips? | `FLEET-01`, 3 trips |
+
+### 3. Ask in plain English with the optional CLI
+
+The CLI uses an Anthropic or OpenAI model to generate SQL. Set the corresponding `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` to prefill the wizard, or enter the key when prompted.
+
+```bash
+# Terminal 1
+EXECUTOR_ADDR=127.0.0.1:8081 make run-executor
+
+# Terminal 2
+EXECUTOR_URL=http://127.0.0.1:8081 make run-agent
+```
+
+Choose Postgres and paste the read-only URI from step 2. Ask one of the questions above. Use `/tables` to see the discovered schema, `/trace` to see the pipeline stages, and `/exit` to close the session. The CLI includes schema sample values in model prompts, so use the synthetic data for this demo.
+
+The [original larger fleet dataset](deploy/supabase/setup.sql) is still available for the original Supabase demo. It includes battery telemetry and recreates its tables when run.
 
 ## Architecture
 
-Target workflow:
-
 ```text
-Host agent (Claude Code / Codex / another compatible client)
-  -> QueryLynx MCP: schema context + query execution
-  -> Executor: validation + execution controls
-  -> Database connector (Postgres today)
+CLI or MCP host → HTTP MCP tools → Executor → Postgres connector
 ```
 
-The host can generate SQL using its own model. That path needs no QueryLynx LLM key;
-client setup and verification are the next milestone.
+| Module | Responsibility |
+| --- | --- |
+| [MCP tools](internal/executor/mcpserver.go) | Open or close a connection, discover its schema, and execute a query. The tool inputs and outputs are defined in [protocol](internal/executor/protocol/protocol.go). |
+| [Executor](internal/executor/service.go) and [Postgres connector](internal/connector/postgres/postgres.go) | Manage connections, validate SQL, and return structured rows from a read-only transaction with a 10-second statement timeout. |
+| [Optional agent](internal/agent/pipeline.go) | Route a question to relevant tables, generate and repair SQL, and record a trace. Tests can replace the model and executor through their Go interfaces. |
 
-The existing runnable demo uses two processes:
-
-```text
-cmd/agent: CLI -> LLM table routing -> SQL generation/retries
-  -> cmd/executor: MCP -> validation -> read-only transaction -> rows
-```
-
-The executor currently exposes `open_connection`, `introspect`,
-`validate_and_execute`, and `close_connection`. Named connections configured outside
-model-visible arguments are planned. The built-in agent remains optional; future
-CLI work will reuse the same database implementation.
-
-## Run the existing demo
-
-Requires Go 1.25.0 or newer, `psql`, a disposable Postgres database (including
-Supabase), and an Anthropic or OpenAI API key for the built-in agent.
-
-### 1. Seed the database
-
-Use a disposable database: the script drops/recreates the four demo tables.
-Change the demo role password in `deploy/supabase/setup.sql` before seeding.
-
-```bash
-make supabase-setup SUPABASE_DB_URL="postgresql://postgres:...@host:5432/postgres"
-```
-
-The script creates `vehicles`, `charging_sessions`, `trips`,
-`battery_telemetry`, and the `querylynx_ro` role.
-
-### 2. Start executor and agent
-
-```bash
-# Terminal 1: local demo executor
-EXECUTOR_ADDR=127.0.0.1:8081 make run-executor
-
-# Terminal 2: interactive connection wizard
-make run-agent
-```
-
-The wizard asks for provider, API key, model, and database connection. Use the
-`querylynx_ro` connection, for example:
-
-```text
-postgresql://querylynx_ro:<password>@host:5432/postgres?sslmode=require
-```
-
-`ANTHROPIC_API_KEY` or `OPENAI_API_KEY` can prefill the key prompt.
-`EXECUTOR_URL` defaults to `http://localhost:8081`.
-Schema sample values are included in the built-in agent's LLM prompts.
-Commands: `/tables`, `/trace`, `/exit`.
-
-### 3. Ask and verify
-
-- How many vehicles per model?
-- Which vehicle has the highest total kWh added?
-- Total charging cost per location type
-- Average trip distance per model
-- Which vehicle took the most trips?
-
-Compare answers against reference SQL on the same data; a query running successfully
-does not establish that it answered the question correctly.
-
-## Execution controls and known limits
-
-The executor validates generated queries, executes them in read-only transactions,
-and sets a 10-second statement timeout. Use read-only database credentials too.
-The optional agent limits the pipeline to 30 seconds and up to three attempts.
-
-Current checks use strings/regexes, not a SQL AST. LIMIT injection is not yet a hard
-row cap. The server has no application authentication or per-caller connection
-isolation; the default listen address is `:8081`. Use the loopback override above
-for the local demo. These gaps and regression checks are tracked in the roadmap.
+Keep the current HTTP server on loopback for the demo. Named connections, remote access controls, a hard returned-row cap, and bounded schema discovery are tracked in the [roadmap](ROADMAP.md).
 
 ## Development
 
 ```bash
-make build
-make vet
-make lint
+make check         # build, vet, and unit tests without a database or LLM key
+make test-postgres # HTTP MCP checks against the seeded database in QUERYLYNX_TEST_DSN
 ```
 
-No tests are checked in yet. Focused correctness and execution-control regressions
-belong in the current milestone, with reproducible checks in CI.
+[GitHub Actions](.github/workflows/ci.yml) runs both on pull requests and pushes to `main`. The Postgres check uses a fresh PostgreSQL 17 service container with the same fixture as the quickstart. See [AGENTS.md](AGENTS.md) for shared project decisions and [ROADMAP.md](ROADMAP.md) for milestone acceptance criteria.

@@ -1,6 +1,6 @@
 # QueryLynx Roadmap
 
-Updated: 2026-10-29. This file owns milestone status and next steps.
+Updated: 2026-12-04. This file owns milestone status and next steps.
 
 ## Direction
 
@@ -13,36 +13,47 @@ trip distance, energy use—from the agent you already use.
 
 ## Current position
 
-Phase 0 is incomplete. Postgres discovery/execution, four MCP tools over HTTP,
-and an optional LLM-backed CLI pipeline exist. The first live database + LLM run
-is still pending; cross-client compatibility and correctness are unverified.
-There are no checked-in tests or CI yet.
-Design review on 2026-10-29 confirmed the existing layering is worth retaining.
-`go build ./...` and `go vet ./...` passed; this establishes neither live database
-behavior nor answer correctness.
+Phase 0 is incomplete. PostgreSQL discovery/execution, four MCP tools over HTTP,
+and an optional LLM-backed CLI pipeline exist. A fixed fleet fixture and Go tests
+cover the five reference queries, SQL repair, and basic query validation. The CI
+workflow uses a fresh Postgres service for the HTTP MCP test. The hosted fixture
+is loaded in `querylynx_demo`, a PostgreSQL 17 database in the separate QueryLynx
+Free organization on Neon. The CLI answer comparison and client verification
+are pending.
+
+On 2026-12-04, `make check` passed and `make test-postgres` passed against local
+PostgreSQL 17.2. Andrew ran the same HTTP MCP test against Neon using the read-only
+DSN in `.env`. All eight subtests passed, including the five reference queries
+and the read-only transaction and statement timeout settings check. To reproduce,
+run `(. ./.env && QUERYLYNX_TEST_DSN="$QUERYLYNX_TEST_DSN" make test-postgres)`.
+These runs used fixed SQL. The pipeline unit test uses scripted model responses.
 
 ## Phase 0 — Finish the Postgres slice (now)
 
-- [ ] Make the disposable demo reproducible; establish reference SQL results and
-      deterministic executor checks without an LLM key, then run the existing CLI.
-- [ ] Check the five README questions against reference SQL results.
-- [ ] Add focused regressions for wrong results (JOIN multiplication, NULLs,
-      time boundaries) and execution controls (writes, row cap, timeout).
+- [x] Add a fixed, disposable fleet fixture with reference SQL and expected
+      results for the five questions. Exercise it via HTTP MCP without an LLM key.
+- [x] Add result checks for JOIN multiplication, NULLs, and time boundaries,
+      and checks for SQL validation, error recovery, and transaction settings.
+- [x] Run the five reference queries against the Neon demo over HTTP MCP.
+- [ ] Ask the five questions through the existing CLI with a real LLM. Compare
+      returned values with the reference answers and record the model, generated
+      SQL, attempts, and results. Allow equivalent SQL that returns the expected data.
+- [ ] Verify write rejection and timeout enforcement end to end.
 - [ ] Enforce a hard returned-row cap and report truncation. Cover nested LIMIT,
       LIMIT in literals, and explicitly oversized LIMIT; current regex injection
       and unbounded row accumulation do not enforce a cap.
 - [ ] Bound schema discovery: current exact per-table COUNT and per-column DISTINCT
       sampling bypass the execution timeout. Make costly statistics/samples optional
       and apply an explicit discovery timeout.
-- [ ] Fix failures those checks expose; record commands/results and add build,
-      vet, and deterministic checks to CI.
+- [x] Define CI steps for build, vet, unit tests, and Postgres integration checks.
+- [ ] Verify the workflow on GitHub and fix any failures exposed by it.
 
 **Done when:** another developer can reproduce the run; reference results match;
 execution-control checks pass. SQL execution success alone is not correctness.
 
-**Next action:** prepare a disposable Postgres DB and reference results for the five
-questions; verify executor controls without waiting for an LLM key, then compare
-the existing two-process demo's answers before adding another feature.
+**Next action:** confirm the first GitHub Actions run on the baseline PR. Use the
+already seeded Neon database for the CLI answer comparison and continue the
+remaining execution-control checks before cross-client verification.
 
 ## Phase 1 — Use it from two agents
 
@@ -83,3 +94,5 @@ and stale phase plans from code comments when touching those modules.
 
 - 2026-10-29: Prioritize MCP + executor across host agents. Retain the universal
   database ambition; prove Postgres, then two clients, then one more database.
+- 2026-12-04: Use Neon for the hosted Postgres fleet demo. Use a fresh PostgreSQL
+  service for each CI run, with the same fixture and reference results.
