@@ -149,3 +149,27 @@ func (o *observer) requireGone(probe string, within time.Duration) {
 	}
 	o.t.Fatalf("probe %s still running in Postgres %v after the caller stopped", probe, within)
 }
+
+// TestPostgresReadOnlyTransactionRefusesWrites tests the read-only transaction
+// on its own, below the guard and the row-cap wrapper that normally refuse a
+// write first, so that layer is proven to hold if the others are bypassed.
+func TestPostgresReadOnlyTransactionRefusesWrites(t *testing.T) {
+	dsn := testDSN(t)
+	ctx := context.Background()
+	c, err := New(ctx, connector.Config{DSN: dsn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+
+	tx, err := c.beginReadOnly(ctx, c.policy.StatementTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	_, err = tx.Exec(ctx, `DELETE FROM trips`)
+	qe, ok := connector.AsQueryError(c.classify(ctx, err, 0, 0))
+	if !ok || qe.Code != connector.CodeReadOnly || qe.Retryable() {
+		t.Fatalf("want a non-retryable read_only_violation, got %v", err)
+	}
+}

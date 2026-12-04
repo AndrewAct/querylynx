@@ -94,10 +94,10 @@ CLI or MCP host → HTTP MCP tools → Executor → Postgres connector
 | Module | Responsibility |
 | --- | --- |
 | [MCP tools](internal/executor/mcpserver.go) | Open or close a connection, discover its schema with catalog descriptions, and execute a query. The tool inputs and outputs are defined in [protocol](internal/executor/protocol/protocol.go). |
-| [Executor](internal/executor/service.go) and [Postgres connector](internal/connector/postgres/postgres.go) | Manage connections, validate SQL, and return structured rows from a read-only transaction. The database enforces the statement timeout (default 30s; override with `QUERYLYNX_STATEMENT_TIMEOUT`) and stops queries whose client disappears. Failures come back as classified errors with retry advice. |
+| [Executor](internal/executor/service.go) and [Postgres connector](internal/connector/postgres/postgres.go) | Manage connections, validate SQL, and return structured rows from a read-only transaction. The database enforces the statement timeout (default 30s; override with `QUERYLYNX_STATEMENT_TIMEOUT`) and stops queries whose client disappears. Results are capped at 1,000 rows with a `Truncated` flag, whatever LIMIT the SQL contains. Failures come back as classified errors with retry advice. |
 | [Optional agent](internal/agent/pipeline.go) | Route a question to relevant tables, generate and repair SQL, and record a trace. Tests can replace the model and executor through their Go interfaces. |
 
-Keep the current HTTP server on loopback for the demo. Named connections, remote access controls, a hard returned-row cap, and bounded schema discovery are tracked in the [roadmap](ROADMAP.md).
+Keep the current HTTP server on loopback for the demo. Named connections, remote access controls, and cheaper schema discovery are tracked in the [roadmap](ROADMAP.md).
 
 ## Development
 

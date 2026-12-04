@@ -125,7 +125,7 @@ func (p *Pipeline) Run(ctx context.Context, question string) (*Answer, error) {
 			priorErr = eerr.Error()
 			continue
 		}
-		p.record(ans, "execution", map[string]any{"attempt": attempt, "row_count": len(res.Rows)}, lat, nil)
+		p.record(ans, "execution", map[string]any{"attempt": attempt, "row_count": len(res.Rows), "truncated": res.Truncated}, lat, nil)
 		ans.Result = res
 		return ans, nil
 	}

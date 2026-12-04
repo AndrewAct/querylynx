@@ -45,10 +45,11 @@ func NewMCPServer(svc *Service) *mcp.Server {
 		return nil, protocol.IntrospectOutput{Schema: sc}, nil
 	})
 
-	executeDesc := fmt.Sprintf("Validate (allowlist + LIMIT injection) and read-only-execute a query. "+
-		"This is the security boundary. The database stops a query after %v. A failure returns "+
-		"error.code, error.retryable, and error.hint: rewrite the query only when retryable is true.",
-		svc.Policy().StatementTimeout)
+	policy := svc.Policy()
+	executeDesc := fmt.Sprintf("Validate and read-only-execute one SELECT query. This is the security boundary. "+
+		"At most %d rows are returned; Truncated=true means the query produced more, so aggregate or filter. "+
+		"The database stops a query after %v. A failure returns error.code, error.retryable, and error.hint: "+
+		"rewrite the query only when retryable is true.", policy.RowCap, policy.StatementTimeout)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        protocol.ToolValidateAndExecute,
 		Description: executeDesc,

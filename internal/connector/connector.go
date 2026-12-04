@@ -13,6 +13,9 @@ import (
 type Result struct {
 	Columns []string
 	Rows    [][]any
+	// Truncated is true when the query produced more rows than the policy's
+	// RowCap; Rows then holds the first RowCap rows.
+	Truncated bool
 }
 
 // Config carries the neutral parameters needed to open a backend connection.
@@ -140,8 +143,7 @@ type Connector interface {
 	Introspect(ctx context.Context) (schema.Schema, error)
 
 	// Validate runs the backend-specific safety check on the generated query.
-	// It returns a sanitized query (e.g. with LIMIT injected) or a *QueryError
-	// with CodeRejected.
+	// It returns the query to execute or a *QueryError with CodeRejected.
 	Validate(ctx context.Context, query string) (string, error)
 
 	// Execute runs a validated, read-only query under the connection's

@@ -29,6 +29,7 @@ func TestClassify(t *testing.T) {
 		{"caller canceled first", canceled, pgErr("57014", "canceling statement due to user request"), connector.CodeCanceled},
 		{"caller canceled, driver error", canceled, context.Canceled, connector.CodeCanceled},
 		{"write in read-only transaction", context.Background(), pgErr("25006", "cannot execute DELETE in a read-only transaction"), connector.CodeReadOnly},
+		{"data-modifying WITH in a subquery", context.Background(), pgErr("0A000", "WITH clause containing a data-modifying statement must be at the top level"), connector.CodeRejected},
 		{"undefined column", context.Background(), pgErr("42703", `column "x" does not exist`), connector.CodeQuery},
 		{"division by zero", context.Background(), pgErr("22012", "division by zero"), connector.CodeQuery},
 		{"connection failure", context.Background(), pgErr("08006", "connection failure"), connector.CodeConnection},

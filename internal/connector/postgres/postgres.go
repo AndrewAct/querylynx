@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -33,8 +32,6 @@ const (
 	clientCheckInterval   = time.Second
 	minClientCheckVersion = 140000
 )
-
-var limitRe = regexp.MustCompile(`(?i)\blimit\b`)
 
 // Connector is a read-only Postgres backend.
 type Connector struct {
@@ -244,20 +241,16 @@ func sampleValues(ctx context.Context, tx pgx.Tx, table, column string) ([]strin
 	return vals, nil
 }
 
-// Validate runs the structural allowlist (safety.Guard) and injects a LIMIT when
-// the query has none. This is the Connector's responsibility because LIMIT syntax
-// is dialect-specific — it is NOT the upstream Safety Guard's job.
+// Validate runs the structural allowlist (safety.Guard) and strips a trailing
+// semicolon. It does not look for or inject LIMIT: Execute enforces the row cap
+// by wrapping the query, whatever LIMIT its text contains.
 //
-// TODO(phase2): replace string-based checks with sqlglot AST validation + transpilation.
+// TODO(phase2): replace string-based checks with AST validation.
 func (c *Connector) Validate(_ context.Context, query string) (string, error) {
 	if err := c.guard.Check(query); err != nil {
 		return "", &connector.QueryError{Code: connector.CodeRejected, Err: err}
 	}
-	q := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";"))
-	if !limitRe.MatchString(q) {
-		q = fmt.Sprintf("%s LIMIT %d", q, c.policy.RowCap)
-	}
-	return q, nil
+	return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";")), nil
 }
 
 // Execute runs a pre-validated read-only query. The controls live in the
@@ -268,6 +261,10 @@ func (c *Connector) Validate(_ context.Context, query string) (string, error) {
 //  2. statement_timeout from the ExecutionPolicy: the database stops the query.
 //  3. client_connection_check_interval (PostgreSQL 14+): the database stops the
 //     query soon after this client disappears.
+//  4. The row cap: the query runs as a subquery under LIMIT RowCap+1, so the
+//     database produces no more rows than that whatever LIMIT the SQL has; the
+//     extra row only detects truncation. As a subquery it must also be a single
+//     statement with no data-modifying WITH clause, or Postgres refuses it.
 //
 // A canceled ctx also stops the query: pgx sends a cancel request when it
 // abandons the connection. We always ROLLBACK: a SELECT has nothing to commit.
@@ -289,7 +286,7 @@ func (c *Connector) execute(ctx context.Context, query string) (connector.Result
 	}
 	defer tx.Rollback(context.Background())
 
-	rows, err := tx.Query(ctx, query)
+	rows, err := tx.Query(ctx, capRows(query, c.policy.RowCap+1))
 	if err != nil {
 		return res, fmt.Errorf("postgres: execute: %w", err)
 	}
@@ -311,7 +308,17 @@ func (c *Connector) execute(ctx context.Context, query string) (connector.Result
 	if err := rows.Err(); err != nil {
 		return res, fmt.Errorf("postgres: iterate rows: %w", err)
 	}
+	if len(res.Rows) > c.policy.RowCap {
+		res.Rows, res.Truncated = res.Rows[:c.policy.RowCap], true
+	}
 	return res, nil
+}
+
+// capRows wraps a single SELECT so the database returns at most limit rows. The
+// newlines keep a trailing "--" comment from swallowing the closing parenthesis.
+// Postgres keeps the subquery's ORDER BY for this plain outer scan.
+func capRows(query string, limit int) string {
+	return fmt.Sprintf("select * from (\n%s\n) as querylynx_result limit %d", query, limit)
 }
 
 // beginReadOnly opens a read-only transaction whose statements the database
@@ -350,6 +357,8 @@ func (c *Connector) classify(ctx context.Context, err error, elapsed, timeout ti
 			qe.Code = connector.CodeCanceled
 		case pgErr.Code == "25006":
 			qe.Code = connector.CodeReadOnly
+		case pgErr.Code == "0A000": // feature not supported, e.g. a data-modifying WITH
+			qe.Code = connector.CodeRejected
 		case strings.HasPrefix(pgErr.Code, "08"), strings.HasPrefix(pgErr.Code, "57P"):
 			qe.Code = connector.CodeConnection
 		default:

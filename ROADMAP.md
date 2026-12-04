@@ -47,7 +47,14 @@ Failures are classified (`timeout`, `canceled`, `rejected`, `read_only_violation
 non-retryable error. Against local PostgreSQL 17, a canceled caller's query left
 `pg_stat_activity` within 0.1s. A SIGKILLed client's query kept running past 3s
 until `client_connection_check_interval` was set; with it, the query stopped in 1.0s.
-A DELETE inside a CTE passed the guard and was refused by the read-only transaction.
+A DELETE inside a CTE passed the guard and was refused by the database.
+
+The regex LIMIT injection is gone. Execute wraps the query as a subquery under
+`LIMIT RowCap+1` and reports `Truncated`, so a LIMIT in a literal, a subquery, a
+CTE, or an oversized LIMIT no longer bypasses the cap (each returned 4,000–5,000
+rows with a cap of 10 before the change). A server-side cursor was tried first and
+dropped: identical FETCH text let pgx reuse a stale result description, and
+`pg_stat_activity` showed the FETCH instead of the query.
 
 ## Phase 0 — Finish the Postgres slice (now)
 
@@ -66,9 +73,8 @@ A DELETE inside a CTE passed the guard and was refused by the read-only transact
       default, set in the database session, with a structured timeout error.
       Verify that cancellation stops the backend query (`pg_stat_activity`).
 - [x] Verify write rejection end to end, including a write the guard admits.
-- [ ] Enforce a hard returned-row cap and report truncation. Cover nested LIMIT,
-      LIMIT in literals, and explicitly oversized LIMIT; current regex injection
-      and unbounded row accumulation do not enforce a cap.
+- [x] Enforce a hard returned-row cap and report truncation. Cover nested LIMIT,
+      LIMIT in literals, and explicitly oversized LIMIT.
 - [ ] Bound schema discovery cost: it now runs in one read-only transaction under
       the discovery timeout, but still issues an exact COUNT per table and a DISTINCT
       sample per column. Use catalog estimates and make samples optional.
@@ -78,8 +84,8 @@ A DELETE inside a CTE passed the guard and was refused by the read-only transact
 **Done when:** another developer can reproduce the run; reference results match;
 execution-control checks pass. SQL execution success alone is not correctness.
 
-**Next action:** enforce the hard row cap with a truncation flag, then bound
-discovery cost. Then start Phase 1 with the comparison document.
+**Next action:** bound discovery cost, then start Phase 1 with the comparison
+document. Andrew still needs to reload the Neon demo and confirm GitHub CI.
 
 ## Phase 1 — Local binary in two agents
 

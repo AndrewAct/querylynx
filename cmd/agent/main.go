@@ -241,6 +241,9 @@ func printTable(res connector.Result) {
 	if len(rows) > maxDisplayRows {
 		fmt.Printf(", showing first %d", maxDisplayRows)
 	}
+	if res.Truncated {
+		fmt.Print("; truncated at the executor's row cap, so totals over these rows are incomplete")
+	}
 	fmt.Println(")")
 }
 

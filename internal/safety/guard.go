@@ -30,8 +30,8 @@ import (
 )
 
 // Guard validates generated queries against a structural allowlist.
-// LIMIT injection is NOT the Guard's responsibility — each Connector's
-// Validate method handles it because LIMIT syntax is dialect-specific.
+// The row cap is NOT the Guard's responsibility: each Connector enforces its
+// ExecutionPolicy in the database because limit syntax is dialect-specific.
 type Guard struct{}
 
 // New returns a Guard.
