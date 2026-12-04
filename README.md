@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/AndrewAct/querylynx/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AndrewAct/querylynx/actions/workflows/ci.yml)
 
-Ask your database from the AI agent you already use. QueryLynx gives agents schema context and controlled SQL execution over MCP, starting with PostgreSQL.
+Ask your database from the AI agent you already use, and get answers you can trust. QueryLynx gives agents catalog-sourced schema meaning and SQL execution whose limits the database enforces, over MCP, starting with PostgreSQL. It complements general database MCP servers; see [how it compares to MCP Toolbox for Databases](docs/comparison-mcp-toolbox.md).
 
 [Quickstart](#quickstart) · [Architecture](#architecture) · [Development](#development) · [Roadmap](ROADMAP.md)
 
-**Current milestone:** verify Postgres query results and execution controls. The HTTP MCP executor and optional CLI are implemented. Claude Code and Codex setup and verification are tracked in [Phase 1](ROADMAP.md#phase-1--use-it-from-two-agents).
+**Current milestone:** verify Postgres query results and execution controls. The HTTP MCP executor and optional CLI are implemented. A local binary for Claude Code and Codex is tracked in [Phase 1](ROADMAP.md#phase-1--local-binary-in-two-agents).
 
 ## Quickstart
 

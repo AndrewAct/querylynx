@@ -85,13 +85,14 @@ dropped: identical FETCH text let pgx reuse a stale result description, and
 execution-control checks pass. SQL execution success alone is not correctness.
 
 **Next action:** Andrew reloads the Neon demo and confirms GitHub CI on the
-pushed branch; then the CLI answer comparison. Phase 1 can start in parallel with
-the comparison document.
+pushed branch; then the CLI answer comparison. Phase 1 continues in parallel with
+the single binary and stdio `mcp` subcommand.
 
 ## Phase 1 — Local binary in two agents
 
-- [ ] Publish a reproducible comparison with a general database MCP server
-      (`docs/`), covering write rejection, timeout, row cap, and truncation.
+- [x] Publish a reproducible comparison with a general database MCP server:
+      [docs/comparison-mcp-toolbox.md](docs/comparison-mcp-toolbox.md) and
+      `docs/comparison/run.sh` (write, timeout, row cap, truncation).
 - [ ] Merge the agent and executor commands into one `querylynx` binary with an
       `mcp` subcommand over stdio; keep HTTP as optional `serve`. Test that stdio
       mode writes nothing but protocol messages to stdout.
