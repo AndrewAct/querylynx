@@ -34,7 +34,7 @@ func NewMCPServer(svc *Service) *mcp.Server {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        protocol.ToolIntrospect,
-		Description: "Introspect a registered connection: tables, columns, types, foreign keys, row counts, sample values.",
+		Description: "Introspect a registered connection: tables, columns, types, table and column descriptions from the database catalog, foreign keys, row counts, sample values.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in protocol.IntrospectInput) (*mcp.CallToolResult, any, error) {
 		sc, err := svc.Introspect(ctx, in.ConnectionID)
 		if err != nil {

@@ -26,6 +26,8 @@ acceptance criteria. Read `README.md` for the existing runnable workflow.
 - Use the same fixed fleet fixture in the Neon demo and disposable Postgres CI.
   Compare generated SQL results with reference answers. Honor ordering and ties
   where the question requires them, and keep generated SQL in the trace for diagnosis.
+- Read schema meaning (table and column descriptions) live from the database
+  catalog and serve it over MCP; do not hand-maintain a parallel description file.
 - Keep the project focused on useful queries. Add a feature when it resolves a
   demonstrated problem in the active milestone; choose its smallest useful form.
 - Retain the MCP → executor → connector separation. Expand routing, intent

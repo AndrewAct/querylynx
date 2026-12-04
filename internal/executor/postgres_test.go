@@ -60,6 +60,26 @@ func TestPostgresFleet(t *testing.T) {
 		t.Fatalf("discovered table counts %v, want %v", counts, wantCounts)
 	}
 
+	// Catalog comments must reach the MCP client: status and energy_used are
+	// uninterpretable without them.
+	descriptions := map[string]string{}
+	for _, table := range schema.Tables {
+		descriptions[table.Name] = table.Description
+		for _, column := range table.Columns {
+			descriptions[table.Name+"."+column.Name] = column.Description
+		}
+	}
+	for key, want := range map[string]string{
+		"vehicles":          "Vehicles registered to the fleet, including retired ones.",
+		"vehicles.status":   "Operational status code: 1 = in service, 2 = in maintenance, 3 = retired.",
+		"trips.energy_used": "Battery energy consumed during the trip, in watt-hours (Wh); divide by 1000 for kWh.",
+		"vehicles.id":       "",
+	} {
+		if got := descriptions[key]; got != want {
+			t.Errorf("description of %s = %q, want %q", key, got, want)
+		}
+	}
+
 	if _, err := client.ValidateAndExecute(ctx, connID, "SELECT missing_column FROM vehicles"); err == nil || !strings.Contains(err.Error(), "missing_column") {
 		t.Fatalf("expected a missing-column error, got %v", err)
 	}
@@ -119,6 +139,24 @@ func TestPostgresFleet(t *testing.T) {
 				LEFT JOIN trip_totals t ON t.vehicle_id = v.id ORDER BY v.id`,
 			columns: []string{"vin", "total_kwh", "total_km"},
 			rows:    `[["FLEET-01",65,90],["FLEET-02",15,90],["FLEET-03",45,60],["FLEET-04",null,null]]`,
+		},
+		{
+			// Needs the vehicles.status comment: the code values alone do not say
+			// which one means maintenance.
+			name:    "vehicle in maintenance",
+			query:   `SELECT vin FROM vehicles WHERE status = 2`,
+			columns: []string{"vin"},
+			rows:    `[["FLEET-03"]]`,
+		},
+		{
+			// Needs the trips.energy_used comment: the column stores Wh, so summing
+			// it without dividing by 1000 overstates kWh by 1000x.
+			name: "trip energy in kWh per vehicle",
+			query: `SELECT v.vin, sum(t.energy_used) / 1000.0 AS energy_kwh
+				FROM vehicles v JOIN trips t ON t.vehicle_id = v.id
+				GROUP BY v.vin ORDER BY v.vin`,
+			columns: []string{"vin", "energy_kwh"},
+			rows:    `[["FLEET-01",13.5],["FLEET-02",14.4],["FLEET-03",9]]`,
 		},
 		{
 			name: "January includes the start and excludes the end",

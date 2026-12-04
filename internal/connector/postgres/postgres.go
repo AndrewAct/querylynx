@@ -66,8 +66,8 @@ func New(ctx context.Context, cfg Config) (*Connector, error) {
 func (c *Connector) Dialect() string   { return "postgres" }
 func (c *Connector) QueryLang() string { return "SQL" }
 
-// Introspect returns a dialect-neutral schema: tables, columns, types, foreign
-// keys, approximate row counts, and sample values for low-cardinality columns.
+// Introspect returns a dialect-neutral schema: tables, columns, types, catalog
+// comments, foreign keys, row counts, and sample values for low-cardinality columns.
 func (c *Connector) Introspect(ctx context.Context) (schema.Schema, error) {
 	var out schema.Schema
 
@@ -102,11 +102,18 @@ func (c *Connector) Introspect(ctx context.Context) (schema.Schema, error) {
 }
 
 func (c *Connector) introspectColumns(ctx context.Context, out *schema.Schema) (map[string]int, error) {
+	// Catalog comments (COMMENT ON TABLE/COLUMN) come from pg_description. In
+	// Postgres, information_schema.columns.ordinal_position is pg_attribute.attnum,
+	// which is the column number col_description expects.
 	const q = `
-		select t.table_name, c.column_name, c.data_type, (c.is_nullable = 'YES')
+		select t.table_name, c.column_name, c.data_type, (c.is_nullable = 'YES'),
+		       coalesce(obj_description(pc.oid, 'pg_class'), ''),
+		       coalesce(col_description(pc.oid, c.ordinal_position::int), '')
 		from information_schema.tables t
 		join information_schema.columns c
 		  on c.table_schema = t.table_schema and c.table_name = t.table_name
+		join pg_catalog.pg_namespace pn on pn.nspname = t.table_schema
+		join pg_catalog.pg_class pc on pc.relnamespace = pn.oid and pc.relname = t.table_name
 		where t.table_schema = 'public' and t.table_type = 'BASE TABLE'
 		order by t.table_name, c.ordinal_position`
 	rows, err := c.pool.Query(ctx, q)
@@ -117,19 +124,19 @@ func (c *Connector) introspectColumns(ctx context.Context, out *schema.Schema) (
 
 	idx := map[string]int{}
 	for rows.Next() {
-		var tname, cname, dtype string
+		var tname, cname, dtype, tdesc, cdesc string
 		var nullable bool
-		if err := rows.Scan(&tname, &cname, &dtype, &nullable); err != nil {
+		if err := rows.Scan(&tname, &cname, &dtype, &nullable, &tdesc, &cdesc); err != nil {
 			return nil, fmt.Errorf("postgres: scan column: %w", err)
 		}
 		ti, ok := idx[tname]
 		if !ok {
 			ti = len(out.Tables)
 			idx[tname] = ti
-			out.Tables = append(out.Tables, schema.Table{Name: tname})
+			out.Tables = append(out.Tables, schema.Table{Name: tname, Description: tdesc})
 		}
 		out.Tables[ti].Columns = append(out.Tables[ti].Columns, schema.Column{
-			Name: cname, DataType: dtype, Nullable: nullable,
+			Name: cname, DataType: dtype, Nullable: nullable, Description: cdesc,
 		})
 	}
 	if err := rows.Err(); err != nil {

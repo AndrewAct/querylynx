@@ -10,7 +10,7 @@ Ask your database from the AI agent you already use. QueryLynx gives agents sche
 
 ## Quickstart
 
-Run five reference queries against a synthetic EV fleet over HTTP MCP. You'll need Go 1.25+, `psql`, and an empty Postgres database. Use [Neon](https://neon.com/docs/connect/connect-from-any-app) for a hosted demo. An empty local Postgres database works with the same fixture. This check needs no LLM key.
+Run seven reference queries against a synthetic EV fleet over HTTP MCP. You'll need Go 1.25+, `psql`, and an empty Postgres database. Use [Neon](https://neon.com/docs/connect/connect-from-any-app) for a hosted demo. An empty local Postgres database works with the same fixture. This check needs no LLM key.
 
 ### 1. Load the sample fleet
 
@@ -31,7 +31,7 @@ Set `QUERYLYNX_SEED_DSN` in `.env` to the owner URI in single quotes, keeping th
 )
 ```
 
-The [fixture](internal/executor/testdata/fleet.sql) creates three tables and the read-only role `querylynx_test_ro`. Load it into an empty demo database where that role has yet to be created.
+The [fixture](internal/executor/testdata/fleet.sql) creates three tables and the read-only role `querylynx_test_ro`. Load it into an empty demo database where that role has yet to be created. Its table and column comments define units and status codes; schema discovery returns them as descriptions.
 
 For Neon, initialize the role with a temporary password through `psql`:
 
@@ -66,6 +66,8 @@ The test starts the executor on loopback, discovers the schema, and checks exact
 | What was the charging cost per location type? | Home: $7.75, public: $5.10, supercharger: $24.00 |
 | What was the average trip distance per model? | Model 3: 45 km, Model Y: 30 km |
 | Which vehicle took the most trips? | `FLEET-01`, 3 trips |
+| Which vehicle is in maintenance? | `FLEET-03` (status code 2, defined by a column comment) |
+| How much battery energy did each vehicle use on trips? | `FLEET-01`: 13.5 kWh, `FLEET-02`: 14.4 kWh, `FLEET-03`: 9 kWh (stored in Wh) |
 
 ### 3. Ask in plain English with the optional CLI
 
@@ -91,7 +93,7 @@ CLI or MCP host → HTTP MCP tools → Executor → Postgres connector
 
 | Module | Responsibility |
 | --- | --- |
-| [MCP tools](internal/executor/mcpserver.go) | Open or close a connection, discover its schema, and execute a query. The tool inputs and outputs are defined in [protocol](internal/executor/protocol/protocol.go). |
+| [MCP tools](internal/executor/mcpserver.go) | Open or close a connection, discover its schema with catalog descriptions, and execute a query. The tool inputs and outputs are defined in [protocol](internal/executor/protocol/protocol.go). |
 | [Executor](internal/executor/service.go) and [Postgres connector](internal/connector/postgres/postgres.go) | Manage connections, validate SQL, and return structured rows from a read-only transaction with a 10-second statement timeout. |
 | [Optional agent](internal/agent/pipeline.go) | Route a question to relevant tables, generate and repair SQL, and record a trace. Tests can replace the model and executor through their Go interfaces. |
 
