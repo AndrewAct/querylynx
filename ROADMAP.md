@@ -1,89 +1,85 @@
 # QueryLynx Roadmap
 
-Living milestone tracker. Legend: ✅ done · 🟡 in progress · ⬜ planned.
+Updated: 2026-10-29. This file owns milestone status and next steps.
 
-**Current position: Phase 0 MVP — code-complete, pending the first live run** against Supabase.
+## Direction
 
----
+Give AI agents a reusable database capability through MCP: understand the schema,
+write a query, and get structured results through a controlled executor.
+The ambition is any database; support is earned one connector at a time.
 
-## Phase 0 — MVP (current)
+First useful job: ask questions about a synthetic vehicle fleet—charging cost,
+trip distance, energy use—from the agent you already use.
 
-**Goal:** prove the end-to-end vertical slice — natural language → safe SQL → real rows —
-against a real Postgres/Supabase database, driven from an interactive CLI, with the executor
-as a real MCP server.
+## Current position
 
-**Risk retired:** can the core pipeline answer questions *correctly* and *safely* against a
-real database?
+Phase 0 is incomplete. Postgres discovery/execution, four MCP tools over HTTP,
+and an optional LLM-backed CLI pipeline exist. The first live database + LLM run
+is still pending; cross-client compatibility and correctness are unverified.
+There are no checked-in tests or CI yet.
+Design review on 2026-10-29 confirmed the existing layering is worth retaining.
+`go build ./...` and `go vet ./...` passed; this establishes neither live database
+behavior nor answer correctness.
 
-### Delivered
-- ✅ Postgres connector (Supabase / Neon / vanilla): introspect (tables, columns, types, FKs, row counts, sample values), validate, execute
-- ✅ Security boundary in code: read-only role **+** `BEGIN … READ ONLY` tx **+** `statement_timeout` **+** LIMIT injection
-- ✅ Executor is a real MCP server (Streamable HTTP, official `go-sdk`); agent is the MCP client; 4 tools
-- ✅ Secret separation: LLM key lives only in the agent, DB DSN only in the executor
-- ✅ LLM providers: Anthropic + OpenAI (raw net/http, no SDK) + provider registry
-- ✅ RAG table router (LLM-based, for schemas < 100 tables)
-- ✅ Text2SQL: dialect-aware prompt + self-correction loop (max 3, 30s SLA, per-stage timeouts)
-- ✅ Hallucination check: table-level pre-execution; columns via DB error → self-correction
-- ✅ Intent classifier (Phase 0 stub: table / in-scope)
-- ✅ Connection registry / session
-- ✅ Interactive CLI wizard (provider → key → model → dialect → connection) + ask loop (`/trace`, `/tables`, `/exit`)
-- ✅ Explainability record (per-stage trace) returned with every answer
-- ✅ Tesla demo dataset + `querylynx_ro` read-only role (`deploy/supabase/setup.sql`)
-- ✅ Build / vet / gofmt green; MCP transport + CLI wizard smoke tests pass
+## Phase 0 — Finish the Postgres slice (now)
 
-### Pending
-- 🟡 First live run against Supabase (needs an owner DSN to seed + an LLM API key)
-- ⬜ Tune prompts / default model based on live results
+- [ ] Make the disposable demo reproducible; establish reference SQL results and
+      deterministic executor checks without an LLM key, then run the existing CLI.
+- [ ] Check the five README questions against reference SQL results.
+- [ ] Add focused regressions for wrong results (JOIN multiplication, NULLs,
+      time boundaries) and execution controls (writes, row cap, timeout).
+- [ ] Enforce a hard returned-row cap and report truncation. Cover nested LIMIT,
+      LIMIT in literals, and explicitly oversized LIMIT; current regex injection
+      and unbounded row accumulation do not enforce a cap.
+- [ ] Bound schema discovery: current exact per-table COUNT and per-column DISTINCT
+      sampling bypass the execution timeout. Make costly statistics/samples optional
+      and apply an explicit discovery timeout.
+- [ ] Fix failures those checks expose; record commands/results and add build,
+      vet, and deterministic checks to CI.
 
-**Acceptance:** from a fresh Supabase project → `make supabase-setup` → `make run-executor` +
-`make run-agent` → ask the 5 demo questions and get correct rows; `/trace` shows per-stage
-timings; a write attempt is blocked by the read-only transaction.
+**Done when:** another developer can reproduce the run; reference results match;
+execution-control checks pass. SQL execution success alone is not correctness.
 
----
+**Next action:** prepare a disposable Postgres DB and reference results for the five
+questions; verify executor controls without waiting for an LLM key, then compare
+the existing two-process demo's answers before adding another feature.
 
-## Phase 0b — Complete the pipeline
+## Phase 1 — Use it from two agents
 
-**Goal:** both halves of the pitch work (text2query **and** text2plot); real gating.
+- [ ] Configure named connections outside model-visible tool arguments; expose
+      only the schema context and query tools needed for the selected connection.
+      Default to loopback before external client testing; keep the initial setup
+      to a configured local connection rather than a multi-tenant connection service.
+- [ ] Let the host agent generate SQL; keep validation and execution in QueryLynx.
+      Keep HTTP for the first integration; add STDIO if client testing calls for it.
+- [ ] Document and verify the same workflow in Claude Code and Codex: discovery,
+      generation, results, and recovery from a query error. Define a local access
+      boundary before connecting clients; remote access needs authentication.
 
-- ⬜ Real intent classifier (cheap/fast model, < 400ms; modality + in-scope)
-- ⬜ Plot Agent — emit ECharts JSON spec for chart-modality questions (never server-rendered images)
-- ⬜ External SSE streaming of pipeline stages to the client (CLI live stages now; web later)
-- ⬜ Gemini provider
-- ⬜ Per-response actions plumbing (clipboard / 👍 / 👎 tied to `trace_id`)
+**Done when:** both clients answer the same five questions using one executor and
+connector implementation, with matched reference results and no QueryLynx LLM key.
+Compatibility claims name the clients/configurations actually tested.
 
----
+## Phase 2 — Prove a second database
 
-## Phase 1 — Universal SQL + Web
+Choose one backend from an actual user's query need. Add its connector and reuse
+the Phase 1 workflow and result checks, adapting for dialect differences.
 
-**Goal:** more SQL dialects, an HTTP API, and a web UI; production-shaped.
+**Done when:** the second backend works through the same MCP tools in both clients;
+backend-specific behavior stays in the connector.
 
-- ⬜ `internal/httpapi`: `POST /connections`, `POST /query` (JSON + SSE) — same orchestrator as the CLI
-- ⬜ Web UI: ask box, results table/chart, explainability drawer, feedback actions
-- ⬜ MySQL / MariaDB connector (same Tesla data for cross-dialect parity)
-- ⬜ Docker Compose (Postgres + MySQL) as a local alternative to Supabase
-- ⬜ Human-editable table/column descriptions (augment auto-introspection)
-- ⬜ CI (build, vet, lint)
+## Scope discipline
 
----
+The existing built-in agent is optional and can power a future standalone CLI.
+Evaluation supports this product; it is not a separate Reliability Kit roadmap.
+Web UI, charts, voice, SaaS, extra providers, and additional backends stay deferred
+until a concrete user problem justifies them. Keep one active milestone.
+Retain the existing optional pipeline, but defer embedding routing and a real intent
+classifier until measurements justify them. Full-schema generation is sufficient
+as a fallback for the four-table demo. Remove unsupported cost/accuracy promises
+and stale phase plans from code comments when touching those modules.
 
-## Phase 2 — Scale + correctness + new backends
+## Decision record
 
-- ⬜ Embedding-based table router for datalake schemas (100+ tables): OpenAI `text-embedding-3-small` + in-memory cosine; auto-selected by table count
-- ⬜ sqlglot AST validation + dialect transpilation + column-reference hallucination check (Python sidecar)
-- ⬜ MongoDB connector (text2MQL — proves cross-paradigm)
-- ⬜ Trino/Iceberg connector; DuckDB connector
-- ⬜ Eval harness: NL→gold set, execution accuracy (not string match), per-dialect/per-model breakdown
-- ⬜ Grafana observability: traces + eval scores
-
----
-
-## Phase 3 — Accessibility + voice
-
-- ⬜ Audio2text input + TTS output → voice-driven analytics
-- ⬜ Screen-reader-first UX: alt-text, ARIA labels, data table on every chart spec
-- ⬜ Chart sonification for visually impaired users
-
----
-
-## Milestone history
-- **2026-06-15** — Phase 0 MVP implemented (25 Go files + `setup.sql`); MCP transport + CLI wizard verified by smoke tests; first live run pending.
+- 2026-10-29: Prioritize MCP + executor across host agents. Retain the universal
+  database ambition; prove Postgres, then two clients, then one more database.
