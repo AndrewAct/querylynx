@@ -75,17 +75,18 @@ dropped: identical FETCH text let pgx reuse a stale result description, and
 - [x] Verify write rejection end to end, including a write the guard admits.
 - [x] Enforce a hard returned-row cap and report truncation. Cover nested LIMIT,
       LIMIT in literals, and explicitly oversized LIMIT.
-- [ ] Bound schema discovery cost: it now runs in one read-only transaction under
-      the discovery timeout, but still issues an exact COUNT per table and a DISTINCT
-      sample per column. Use catalog estimates and make samples optional.
+- [x] Bound schema discovery: one read-only transaction under the discovery
+      timeout; each count and sample reads at most 10,000 rows, and larger tables
+      report the catalog estimate (rendered as `~N rows`).
 - [x] Define CI steps for build, vet, unit tests, and Postgres integration checks.
 - [ ] Verify the workflow on GitHub and fix any failures exposed by it.
 
 **Done when:** another developer can reproduce the run; reference results match;
 execution-control checks pass. SQL execution success alone is not correctness.
 
-**Next action:** bound discovery cost, then start Phase 1 with the comparison
-document. Andrew still needs to reload the Neon demo and confirm GitHub CI.
+**Next action:** Andrew reloads the Neon demo and confirms GitHub CI on the
+pushed branch; then the CLI answer comparison. Phase 1 can start in parallel with
+the comparison document.
 
 ## Phase 1 — Local binary in two agents
 

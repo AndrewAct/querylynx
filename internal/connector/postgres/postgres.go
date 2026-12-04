@@ -25,6 +25,11 @@ const (
 	sampleCardinalityMax = 50 // columns with <= this many distinct values get sample values
 	sampleLimit          = 5  // how many sample values to keep per low-cardinality column
 
+	// discoveryScanRows bounds every discovery scan: a table count reads at most
+	// this many rows (larger tables report the catalog estimate), and sample
+	// values come from at most this many rows of a column.
+	discoveryScanRows = 10000
+
 	// clientCheckInterval is how often a running query checks that its client is
 	// still connected (client_connection_check_interval, PostgreSQL 14+). Without
 	// it, a client killed mid-query leaves the query running until the statement
@@ -39,6 +44,7 @@ type Connector struct {
 	guard         *safety.Guard
 	policy        connector.ExecutionPolicy
 	serverVersion int // server_version_num, e.g. 170002
+	scanRows      int // discoveryScanRows; lowered in tests
 }
 
 var _ connector.Connector = (*Connector)(nil)
@@ -69,6 +75,7 @@ func New(ctx context.Context, cfg connector.Config) (*Connector, error) {
 		guard:         safety.New(),
 		policy:        cfg.Policy.WithDefaults(),
 		serverVersion: num,
+		scanRows:      discoveryScanRows,
 	}, nil
 }
 
@@ -82,7 +89,8 @@ func (c *Connector) QueryLang() string { return "SQL" }
 // comments, foreign keys, row counts, and sample values for low-cardinality columns.
 //
 // Discovery runs in one read-only transaction bounded by the policy's discovery
-// timeout, so a large table cannot make discovery itself a runaway query.
+// timeout, and every count or sample reads at most scanRows rows, so its cost
+// does not grow with table size.
 func (c *Connector) Introspect(ctx context.Context) (schema.Schema, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.policy.DiscoveryTimeout)
 	defer cancel()
@@ -117,12 +125,11 @@ func (c *Connector) introspect(ctx context.Context) (schema.Schema, error) {
 	// Per-table row count + per-column sample values.
 	for i := range out.Tables {
 		t := &out.Tables[i]
-		countSQL := fmt.Sprintf(`select count(*) from public.%s`, pgx.Identifier{t.Name}.Sanitize())
-		if err := tx.QueryRow(ctx, countSQL).Scan(&t.RowCount); err != nil {
-			return out, fmt.Errorf("postgres: count %s: %w", t.Name, err)
+		if err := c.countRows(ctx, tx, t); err != nil {
+			return out, err
 		}
 		for j := range t.Columns {
-			samples, err := sampleValues(ctx, tx, t.Name, t.Columns[j].Name)
+			samples, err := sampleValues(ctx, tx, t.Name, t.Columns[j].Name, c.scanRows)
 			if err != nil {
 				return out, err
 			}
@@ -130,6 +137,26 @@ func (c *Connector) introspect(ctx context.Context) (schema.Schema, error) {
 		}
 	}
 	return out, nil
+}
+
+// countRows counts up to scanRows rows exactly. A larger table reports the
+// planner's estimate (pg_class.reltuples), or the scanned lower bound when the
+// table has never been analyzed.
+func (c *Connector) countRows(ctx context.Context, tx pgx.Tx, t *schema.Table) error {
+	table := "public." + pgx.Identifier{t.Name}.Sanitize()
+	q := fmt.Sprintf(`select count(*) from (select 1 from %s limit %d) s`, table, c.scanRows+1)
+	if err := tx.QueryRow(ctx, q).Scan(&t.RowCount); err != nil {
+		return fmt.Errorf("postgres: count %s: %w", t.Name, err)
+	}
+	if t.RowCount <= int64(c.scanRows) {
+		return nil
+	}
+	var estimate int64
+	if err := tx.QueryRow(ctx, `select reltuples::bigint from pg_class where oid = $1::regclass`, table).Scan(&estimate); err != nil {
+		return fmt.Errorf("postgres: estimate %s: %w", t.Name, err)
+	}
+	t.RowCount, t.RowCountEstimated = max(estimate, t.RowCount), true
+	return nil
 }
 
 func introspectColumns(ctx context.Context, tx pgx.Tx, out *schema.Schema) (map[string]int, error) {
@@ -206,14 +233,15 @@ func introspectForeignKeys(ctx context.Context, tx pgx.Tx, out *schema.Schema, i
 }
 
 // sampleValues returns up to sampleLimit distinct values for a column, but only
-// if the column is low-cardinality (<= sampleCardinalityMax distinct). High-card
-// columns (ids, timestamps, free text) return nil — sample values are only useful
-// as enum-like hints for routing and WHERE-clause generation.
-func sampleValues(ctx context.Context, tx pgx.Tx, table, column string) ([]string, error) {
+// if the column is low-cardinality (<= sampleCardinalityMax distinct among the
+// first scanRows non-null values). High-card columns (ids, timestamps, free
+// text) return nil: sample values are only enum-like hints for routing and
+// WHERE-clause generation, so judging cardinality from a bounded scan is enough.
+func sampleValues(ctx context.Context, tx pgx.Tx, table, column string, scanRows int) ([]string, error) {
+	col := pgx.Identifier{column}.Sanitize()
 	q := fmt.Sprintf(
-		`select distinct %s::text from public.%s where %s is not null limit %d`,
-		pgx.Identifier{column}.Sanitize(), pgx.Identifier{table}.Sanitize(),
-		pgx.Identifier{column}.Sanitize(), sampleCardinalityMax+1,
+		`select distinct v::text from (select %s as v from public.%s where %s is not null limit %d) s limit %d`,
+		col, pgx.Identifier{table}.Sanitize(), col, scanRows, sampleCardinalityMax+1,
 	)
 	rows, err := tx.Query(ctx, q)
 	if err != nil {

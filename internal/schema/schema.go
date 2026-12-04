@@ -37,8 +37,11 @@ type Table struct {
 	Name        string
 	Description string // catalog documentation (e.g. COMMENT ON TABLE); may be empty
 	Columns     []Column
-	RowCount    int64 // approximate row count, used for routing hints and UX ("found N tables, M rows")
-	ForeignKeys []ForeignKey
+	RowCount    int64 // row count, used for routing hints and UX ("found N tables, M rows")
+	// RowCountEstimated is true when RowCount comes from catalog statistics
+	// because the table is larger than discovery will scan.
+	RowCountEstimated bool
+	ForeignKeys       []ForeignKey
 }
 
 // Schema is a dialect-neutral description of a database's structure,

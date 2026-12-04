@@ -1,6 +1,7 @@
 package prompt_test
 
 import (
+	"strings"
 	"testing"
 
 	"querylynx/internal/prompt"
@@ -40,5 +41,17 @@ func TestSchemaRendersDescriptions(t *testing.T) {
 		"  - vehicle_id bigint -> vehicles.id\n"
 	if got := prompt.Schema(s); got != want {
 		t.Errorf("Schema() =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestSchemaMarksEstimatedRowCounts(t *testing.T) {
+	got := prompt.Schema(schema.Schema{Tables: []schema.Table{
+		{Name: "events", RowCount: 2500000, RowCountEstimated: true},
+		{Name: "users", RowCount: 12},
+	}})
+	for _, want := range []string{"Table events (~2500000 rows):", "Table users (12 rows):"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
 	}
 }

@@ -17,7 +17,11 @@ import (
 func Schema(s schema.Schema) string {
 	var b strings.Builder
 	for _, t := range s.Tables {
-		fmt.Fprintf(&b, "Table %s (%d rows):", t.Name, t.RowCount)
+		approx := ""
+		if t.RowCountEstimated {
+			approx = "~"
+		}
+		fmt.Fprintf(&b, "Table %s (%s%d rows):", t.Name, approx, t.RowCount)
 		if d := oneLine(t.Description); d != "" {
 			b.WriteString(" " + d)
 		}
