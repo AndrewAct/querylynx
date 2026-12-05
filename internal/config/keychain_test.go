@@ -1,0 +1,95 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestSplitPasswordMovesThePasswordOut(t *testing.T) {
+	tests := []struct {
+		name, dsn, rest, password string
+	}{
+		{"user info", "postgresql://reader:Se%2Fcret@ep-x.neon.tech/fleet?sslmode=require",
+			"postgresql://reader@ep-x.neon.tech/fleet?sslmode=require", "Se/cret"},
+		{"query parameter", "postgres://reader@db.local:5433/app?password=pw&sslmode=disable",
+			"postgres://reader@db.local:5433/app?sslmode=disable", "pw"},
+		{"no password", "postgres://reader@db.local/app", "postgres://reader@db.local/app", ""},
+	}
+	for _, tt := range tests {
+		rest, password, err := SplitPassword(tt.dsn)
+		if err != nil || rest != tt.rest || password != tt.password {
+			t.Errorf("%s: got (%q, %q, %v), want (%q, %q)", tt.name, rest, password, err, tt.rest, tt.password)
+		}
+		if hasPassword(rest) {
+			t.Errorf("%s: %q still holds a password", tt.name, rest)
+		}
+	}
+	for _, bad := range []string{"host=db user=reader", "mysql://u:p@h/db", "postgres:///nohost"} {
+		if _, _, err := SplitPassword(bad); err == nil {
+			t.Errorf("%q: want an error", bad)
+		}
+	}
+}
+
+func TestWithPasswordRoundTrips(t *testing.T) {
+	const password = `p@ss w/'quote'\`
+	dsn, err := WithPassword("postgresql://reader@ep-x.neon.tech/fleet?sslmode=require", password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rest, got, _ := SplitPassword(dsn); got != password || rest != "postgresql://reader@ep-x.neon.tech/fleet?sslmode=require" {
+		t.Fatalf("URL round trip: %q, %q", rest, got)
+	}
+	kv, err := WithPassword("host=db user=reader dbname=app", password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `host=db user=reader dbname=app password='p@ss w/\'quote\'\\'`; kv != want {
+		t.Fatalf("key=value:\n got  %s\n want %s", kv, want)
+	}
+}
+
+func TestPasswordFromValidation(t *testing.T) {
+	tests := []struct {
+		conn Connection
+		want string // empty: valid
+	}{
+		{Connection{DSN: "postgres://reader@h/db", PasswordFrom: "keychain"}, ""},
+		{Connection{DSN: "postgres://reader@h/db", PasswordFrom: "vault"}, `the only supported value is "keychain"`},
+		{Connection{DSNEnv: "DB_DSN", PasswordFrom: "keychain"}, "dsn_env already holds the whole connection string"},
+		{Connection{DSN: "postgres://reader:pw@h/db"}, "run `querylynx connect app`"},
+	}
+	for _, tt := range tests {
+		err := tt.conn.validate("app")
+		if (err == nil) != (tt.want == "") || (err != nil && !strings.Contains(err.Error(), tt.want)) {
+			t.Errorf("%+v: got %v, want %q", tt.conn, err, tt.want)
+		}
+	}
+}
+
+// TestSaveWritesAPrivateFileThatLoads: the saved file is owner-only, loads back
+// unchanged, and holds no password.
+func TestSaveWritesAPrivateFileThatLoads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "config.json")
+	c, err := LoadForEdit(path)
+	if err != nil || len(c.Connections) != 0 {
+		t.Fatalf("missing file should load empty: %+v, %v", c, err)
+	}
+	c.Connections["analytics"] = Connection{DSN: "postgresql://reader@ep-x.neon.tech/app", PasswordFrom: PasswordFromKeychain, Description: "Product analytics"}
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v, %v; want 0600", info.Mode().Perm(), err)
+	}
+	loaded, err := Load(path)
+	if err != nil || loaded.Connections["analytics"] != c.Connections["analytics"] {
+		t.Fatalf("loaded %+v, %v", loaded.Connections, err)
+	}
+	if bad := (Config{Path: path, Connections: map[string]Connection{"x": {DSN: "postgres://u:pw@h/db"}}}).Save(); bad == nil {
+		t.Fatal("Save must refuse a connection string with a password")
+	}
+}

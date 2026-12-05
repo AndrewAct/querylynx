@@ -17,6 +17,7 @@ import (
 	"querylynx/internal/connector"
 	"querylynx/internal/connector/registry"
 	"querylynx/internal/schema"
+	"querylynx/internal/secret"
 )
 
 // connectTimeout bounds opening a connection (including the server round trip
@@ -38,6 +39,9 @@ type Service struct {
 	entries map[string]*entry // fixed at construction; each entry locks itself
 	names   []string
 	getenv  func(string) string
+	secrets secret.Store
+	// open opens a connector; tests replace it to serve without a database.
+	open func(ctx context.Context, dialect string, cfg connector.Config) (connector.Connector, error)
 }
 
 type entry struct {
@@ -47,17 +51,27 @@ type entry struct {
 }
 
 // NewService serves cfg's connections under policy; zero policy fields take defaults.
-// Connection strings are resolved from the environment when a connection opens.
+// Connection strings and passwords are resolved when a connection opens: from
+// the environment, and from the OS keychain for password_from "keychain".
 func NewService(policy connector.ExecutionPolicy, cfg config.Config) *Service {
 	s := &Service{
 		policy:  policy.WithDefaults(),
 		entries: make(map[string]*entry, len(cfg.Connections)),
 		names:   cfg.Names(),
 		getenv:  os.Getenv,
+		secrets: secret.Keychain(),
+		open:    registry.New,
 	}
 	for name, spec := range cfg.Connections {
 		s.entries[name] = &entry{spec: spec}
 	}
+	return s
+}
+
+// WithSecrets makes s read keychain passwords from store instead of the OS
+// keychain, for checking a connection before its password is saved.
+func (s *Service) WithSecrets(store secret.Store) *Service {
+	s.secrets = store
 	return s
 }
 
@@ -138,14 +152,14 @@ func (s *Service) connect(ctx context.Context, name string) (connector.Connector
 	if e.conn != nil {
 		return e.conn, nil
 	}
-	dsn, err := e.spec.ResolveDSN(s.getenv)
+	dsn, err := s.resolveDSN(name, e.spec)
 	if err != nil {
 		return nil, fmt.Errorf("executor: connection %q: %w", name, err)
 	}
 	octx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
 	start := time.Now()
-	c, err := registry.New(octx, e.spec.DialectName(), connector.Config{DSN: dsn, Policy: s.policy})
+	c, err := s.open(octx, e.spec.DialectName(), connector.Config{DSN: dsn, Policy: s.policy})
 	if err != nil {
 		return nil, &connector.QueryError{
 			Code:    connector.CodeConnection,
@@ -155,4 +169,21 @@ func (s *Service) connect(ctx context.Context, name string) (connector.Connector
 	}
 	e.conn = c
 	return c, nil
+}
+
+// resolveDSN returns the full connection string, adding the keychain password
+// when the connection takes one. Errors never include the password.
+func (s *Service) resolveDSN(name string, spec config.Connection) (string, error) {
+	dsn, err := spec.ResolveDSN(s.getenv)
+	if err != nil || spec.PasswordFrom != config.PasswordFromKeychain {
+		return dsn, err
+	}
+	password, err := s.secrets.Get(name)
+	if errors.Is(err, secret.ErrNotFound) {
+		return "", fmt.Errorf("no password in the keychain; run `querylynx connect %s`", name)
+	}
+	if err != nil {
+		return "", fmt.Errorf("password from the keychain: %w", err)
+	}
+	return config.WithPassword(dsn, password)
 }

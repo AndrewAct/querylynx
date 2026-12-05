@@ -38,7 +38,7 @@ func runAsk(args []string) int {
 	defer svc.Close()
 
 	ctx := context.Background()
-	client, err := executorclient.InProcess(ctx, executor.NewMCPServer(svc))
+	client, err := executorclient.InProcess(ctx, executor.NewMCPServer(svc, openRecorder()))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "querylynx: %v\n", err)
 		return 1

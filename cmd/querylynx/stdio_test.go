@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"querylynx/internal/trace"
 )
 
 // TestMain lets a test start this test binary as `querylynx ...`: with
@@ -127,6 +129,10 @@ func TestMCPConnectionErrorsHideThePassword(t *testing.T) {
 		}
 	}
 	stderr := s.stop(t)
+	logs := readLogDir(t, s.logDir)
+	if !strings.Contains(logs, "connection_error") {
+		t.Errorf("the failed calls were not recorded:\n%s", logs)
+	}
 
 	for _, c := range cases {
 		for _, secret := range c.secrets {
@@ -136,8 +142,29 @@ func TestMCPConnectionErrorsHideThePassword(t *testing.T) {
 			if strings.Contains(stderr, secret) {
 				t.Errorf("%s: stderr contains the password %q:\n%s", c.name, secret, stderr)
 			}
+			if strings.Contains(logs, secret) {
+				t.Errorf("%s: the trace log contains the password %q", c.name, secret)
+			}
 		}
 	}
+}
+
+// readLogDir returns every file under a session's log directory, concatenated.
+func readLogDir(t *testing.T, dir string) string {
+	t.Helper()
+	var all strings.Builder
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		all.Write(raw)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return all.String()
 }
 
 // TestPostgresMCPStdio runs the fixture through the real stdio transport: schema
@@ -186,6 +213,7 @@ func TestPostgresMCPStdio(t *testing.T) {
 // stdioSession is a `querylynx mcp` child process. Every stdout line it reads
 // must parse as a JSON-RPC 2.0 message.
 type stdioSession struct {
+	logDir string // where this session's trace log is written
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	lines  *bufio.Scanner
@@ -225,8 +253,10 @@ func startMCP(t *testing.T, configJSON string) *stdioSession {
 	if err := os.WriteFile(path, []byte(configJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Each session records into its own directory, never the user's real log.
+	logDir := t.TempDir()
 	cmd := exec.Command(os.Args[0], "mcp", "--config", path)
-	cmd.Env = append(os.Environ(), "QUERYLYNX_TEST_RUN_MAIN=1")
+	cmd.Env = append(os.Environ(), "QUERYLYNX_TEST_RUN_MAIN=1", trace.EnvDir+"="+logDir)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -236,6 +266,7 @@ func startMCP(t *testing.T, configJSON string) *stdioSession {
 		t.Fatal(err)
 	}
 	s := &stdioSession{
+		logDir: logDir,
 		cmd:    cmd,
 		stdin:  stdin,
 		lines:  bufio.NewScanner(stdout),

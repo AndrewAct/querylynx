@@ -3,6 +3,8 @@
 //
 //	querylynx mcp      serve MCP over stdio; a host agent (Claude Code, Codex) launches this
 //	querylynx serve    serve MCP over Streamable HTTP on a loopback address
+//	querylynx connect  add a database: password to the OS keychain, the rest to the config file
+//	querylynx disconnect remove a database and its stored password
 //	querylynx doctor   check each configured connection and its role
 //	querylynx ask      ask questions with the built-in pipeline and your own LLM key
 //
@@ -28,6 +30,7 @@ import (
 	"querylynx/internal/config"
 	"querylynx/internal/connector"
 	"querylynx/internal/executor"
+	"querylynx/internal/trace"
 )
 
 // version is set at release time with -ldflags "-X main.version=...".
@@ -36,6 +39,10 @@ var version = "dev"
 const usage = `querylynx: trustworthy database answers for the agent you already use.
 
 Usage:
+  querylynx connect [--config PATH] [--no-register] NAME
+                                                  add or replace a database connection; the
+                                                  password goes to the OS keychain
+  querylynx disconnect [--config PATH] NAME       remove a connection and its stored password
   querylynx mcp    [--config PATH]                 serve MCP over stdio (launched by a host agent)
   querylynx serve  [--config PATH] [--addr ADDR]   serve MCP over Streamable HTTP
   querylynx doctor [--config PATH] [NAME ...]      check connections and their roles
@@ -47,6 +54,10 @@ The config file defaults to $QUERYLYNX_CONFIG, else $XDG_CONFIG_HOME/querylynx/c
 else ~/.config/querylynx/config.json. QUERYLYNX_STATEMENT_TIMEOUT and
 QUERYLYNX_DISCOVERY_TIMEOUT override the 30s defaults (Go durations in whole
 milliseconds, at least 1ms, e.g. 45s or 500ms).
+
+mcp and serve record every tool call. Follow them live with:
+  tail -f ~/Library/Logs/querylynx/querylynx.log    (macOS; QUERYLYNX_LOG_DIR overrides the folder)
+Daily JSONL traces, kept 30 days, are in the traces/ folder beside it.
 `
 
 func main() {
@@ -68,6 +79,10 @@ func run(args []string) int {
 		return runMCP(rest)
 	case "serve":
 		return runServe(rest)
+	case "connect":
+		return runConnect(rest)
+	case "disconnect":
+		return runDisconnect(rest)
 	case "doctor":
 		return runDoctor(rest)
 	case "ask":
@@ -120,8 +135,9 @@ func runMCP(args []string) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	logStart("stdio", cfg, svc)
-	err = executor.NewMCPServer(svc).Run(ctx, &mcp.StdioTransport{})
+	rec := openRecorder()
+	logStart("stdio", cfg, svc, rec)
+	err = executor.NewMCPServer(svc, rec).Run(ctx, &mcp.StdioTransport{})
 	// The host ends a session by closing stdin or signaling the process.
 	if err != nil && !errors.Is(err, io.EOF) && ctx.Err() == nil {
 		log.Printf("mcp: %v", err)
@@ -143,7 +159,8 @@ func runServe(args []string) int {
 	}
 	defer svc.Close()
 
-	server := executor.NewMCPServer(svc)
+	rec := openRecorder()
+	server := executor.NewMCPServer(svc, rec)
 	httpServer := &http.Server{
 		Addr:              *addr,
 		Handler:           mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil),
@@ -162,7 +179,7 @@ func runServe(args []string) int {
 		defer cancel()
 		_ = httpServer.Shutdown(shutdownCtx)
 	}()
-	logStart("http://"+*addr, cfg, svc)
+	logStart("http://"+*addr, cfg, svc, rec)
 	if err := httpServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Printf("serve: %v", err)
 		return 1
@@ -170,10 +187,27 @@ func runServe(args []string) int {
 	return 0
 }
 
-func logStart(transport string, cfg config.Config, svc *executor.Service) {
+func logStart(transport string, cfg config.Config, svc *executor.Service, rec *trace.Recorder) {
 	p := svc.Policy()
 	log.Printf("%s serving MCP over %s; config %s; connections %v; statement timeout %v, discovery timeout %v, row cap %d",
 		version, transport, cfg.Path, cfg.Names(), p.StatementTimeout, p.DiscoveryTimeout, p.RowCap)
+	if rec != nil {
+		log.Printf("recording tool calls; follow them with: tail -f %s", rec.TextLogPath())
+	}
+}
+
+// openRecorder opens the trace log directory. Recording is best effort: if the
+// directory cannot be used, the server still runs and says why on stderr.
+func openRecorder() *trace.Recorder {
+	dir, err := trace.DefaultDir()
+	if err == nil {
+		var rec *trace.Recorder
+		if rec, err = trace.Open(dir, func(err error) { log.Print(err) }); err == nil {
+			return rec
+		}
+	}
+	log.Printf("not recording tool calls: %v", err)
+	return nil
 }
 
 // policyFromEnv reads optional policy overrides; unset values keep defaults.

@@ -1,7 +1,8 @@
-// Package config reads the local QueryLynx configuration: the named database
-// connections a host agent may query. A tool call carries only a connection
-// name; the connection string comes from this file or, when it holds a password,
-// from an environment variable the file names. Nothing here is model-visible.
+// Package config reads and writes the local QueryLynx configuration: the named
+// database connections a host agent may query. A tool call carries only a
+// connection name. The connection string comes from this file without its
+// password; the password comes from the OS keychain (password_from), or the whole
+// string from an environment variable the file names. Nothing here is model-visible.
 package config
 
 import (
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 )
 
 // EnvPath overrides the default config file location.
@@ -26,6 +28,10 @@ type Config struct {
 	Connections map[string]Connection `json:"connections"`
 }
 
+// PasswordFromKeychain is the password_from value that reads the connection's
+// password from the OS keychain, stored there by `querylynx connect`.
+const PasswordFromKeychain = "keychain"
+
 // Connection is one named database. Exactly one of DSN and DSNEnv is set.
 type Connection struct {
 	// Dialect selects the connector; empty means postgres.
@@ -36,6 +42,9 @@ type Connection struct {
 	// DSN is a connection string without a password, for databases that
 	// authenticate another way (for Postgres: ~/.pgpass, PGPASSWORD, peer auth).
 	DSN string `json:"dsn,omitempty"`
+	// PasswordFrom names where the password for DSN comes from: "keychain", or
+	// empty when the database authenticates another way.
+	PasswordFrom string `json:"password_from,omitempty"`
 	// Description tells the host agent what the database holds.
 	Description string `json:"description,omitempty"`
 }
@@ -118,7 +127,11 @@ func (conn Connection) validate(name string) error {
 	case conn.DSNEnv != "" && !envNameRe.MatchString(conn.DSNEnv):
 		return fmt.Errorf("connection %q: dsn_env %q is not an environment variable name", name, conn.DSNEnv)
 	case conn.DSN != "" && hasPassword(conn.DSN):
-		return fmt.Errorf("connection %q: dsn contains a password; move the connection string to an environment variable and name it in dsn_env", name)
+		return fmt.Errorf("connection %q: dsn contains a password; run `querylynx connect %s` to move it to the keychain", name, name)
+	case conn.PasswordFrom != "" && conn.PasswordFrom != PasswordFromKeychain:
+		return fmt.Errorf("connection %q: password_from %q: the only supported value is %q", name, conn.PasswordFrom, PasswordFromKeychain)
+	case conn.PasswordFrom != "" && conn.DSN == "":
+		return fmt.Errorf("connection %q: password_from applies to dsn; dsn_env already holds the whole connection string", name)
 	}
 	return nil
 }
@@ -165,4 +178,96 @@ func (conn Connection) ResolveDSN(getenv func(string) string) (string, error) {
 		return "", fmt.Errorf("environment variable %s is unset or empty; set it where the host agent starts querylynx", conn.DSNEnv)
 	}
 	return dsn, nil
+}
+
+// LoadForEdit reads the configuration at path for `querylynx connect` and
+// `disconnect`: a missing file is an empty configuration, not an error.
+func LoadForEdit(path string) (Config, error) {
+	c, err := Load(path)
+	if err == nil {
+		return c, nil
+	}
+	if _, statErr := os.Stat(path); errors.Is(statErr, os.ErrNotExist) {
+		return Config{Path: path, Connections: map[string]Connection{}}, nil
+	}
+	return Config{}, err
+}
+
+// Save validates c and writes it to c.Path, readable only by the owner. It
+// writes a temporary file and renames it, so a crash never leaves half a file.
+func (c Config) Save() error {
+	if err := c.Validate(); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	// Encode without HTML escaping, so connection strings keep their "&" readable.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(c); err != nil {
+		return fmt.Errorf("config: encode: %w", err)
+	}
+	raw := buf.Bytes()
+	if err := os.MkdirAll(filepath.Dir(c.Path), 0o700); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(c.Path), ".config-*.json")
+	if err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	defer os.Remove(tmp.Name()) // no-op after a successful rename
+	if _, err := tmp.Write(raw); err != nil {
+		tmp.Close()
+		return fmt.Errorf("config: write %s: %w", tmp.Name(), err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), c.Path); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	return nil
+}
+
+// ValidName reports whether name can name a connection.
+func ValidName(name string) bool { return nameRe.MatchString(name) }
+
+// SplitPassword removes the password from a postgres:// or postgresql:// URL,
+// from its user info or its password= query parameter, and returns both parts.
+// The password is empty when the URL has none.
+func SplitPassword(dsn string) (withoutPassword, password string, err error) {
+	u, err := url.Parse(dsn)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Host == "" {
+		return "", "", errors.New("want a connection URL such as postgresql://user:password@host/database")
+	}
+	if u.User != nil {
+		if p, ok := u.User.Password(); ok {
+			password = p
+		}
+		u.User = url.User(u.User.Username())
+	}
+	query := u.Query()
+	if p := query.Get("password"); p != "" && password == "" {
+		password = p
+	}
+	query.Del("password")
+	u.RawQuery = query.Encode()
+	return u.String(), password, nil
+}
+
+// WithPassword returns dsn with password added, for a URI or a key=value
+// connection string. The result holds a secret: hand it only to a connector.
+func WithPassword(dsn, password string) (string, error) {
+	if u, err := url.Parse(dsn); err == nil && u.Scheme != "" {
+		if u.User == nil {
+			return "", errors.New("the connection URL has no user name")
+		}
+		u.User = url.UserPassword(u.User.Username(), password)
+		return u.String(), nil
+	}
+	quoted := strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(password)
+	return dsn + " password='" + quoted + "'", nil
 }

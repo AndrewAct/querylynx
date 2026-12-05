@@ -94,7 +94,7 @@ func dialExecutor(ctx context.Context, t *testing.T, policy connector.ExecutionP
 	}}
 	svc := executor.NewService(policy, cfg)
 	t.Cleanup(func() { _ = svc.Close() })
-	server := executor.NewMCPServer(svc)
+	server := executor.NewMCPServer(svc, nil)
 	httpServer := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return server
 	}, nil))

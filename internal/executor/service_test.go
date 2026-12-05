@@ -7,6 +7,7 @@ import (
 
 	"querylynx/internal/config"
 	"querylynx/internal/connector"
+	"querylynx/internal/secret"
 )
 
 func newTestService(env map[string]string) *Service {
@@ -55,5 +56,33 @@ func TestServiceConnections(t *testing.T) {
 	desc := describeConnections(got)
 	if desc != `Connections: "billing" (postgres); "fleet" (postgres: EV fleet).` {
 		t.Fatalf("description %s", desc)
+	}
+}
+
+// TestServiceAddsTheKeychainPassword: a password_from "keychain" connection
+// opens with the stored password, and a missing password says how to store one.
+func TestServiceAddsTheKeychainPassword(t *testing.T) {
+	cfg := config.Config{Connections: map[string]config.Connection{
+		"fleet": {DSN: "postgresql://reader@ep-x.neon.tech/fleet?sslmode=require", PasswordFrom: config.PasswordFromKeychain},
+	}}
+	var opened string
+	open := func(_ context.Context, _ string, c connector.Config) (connector.Connector, error) {
+		opened = c.DSN
+		return fakeConnector{}, nil
+	}
+
+	empty := NewService(connector.ExecutionPolicy{}, cfg).WithSecrets(secret.Memory{})
+	empty.open = open
+	if _, err := empty.Introspect(context.Background(), "fleet"); err == nil || !strings.Contains(err.Error(), "run `querylynx connect fleet`") {
+		t.Fatalf("missing password: %v", err)
+	}
+
+	stored := NewService(connector.ExecutionPolicy{}, cfg).WithSecrets(secret.Memory{"fleet": "Se/cret"})
+	stored.open = open
+	if _, err := stored.Introspect(context.Background(), "fleet"); err != nil {
+		t.Fatal(err)
+	}
+	if want := "postgresql://reader:Se%2Fcret@ep-x.neon.tech/fleet?sslmode=require"; opened != want {
+		t.Fatalf("opened %q, want %q", opened, want)
 	}
 }

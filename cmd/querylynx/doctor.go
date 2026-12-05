@@ -44,7 +44,7 @@ func runDoctor(args []string) int {
 			failed = true
 			continue
 		}
-		if !checkConnection(context.Background(), out, svc, name) {
+		if passed, _ := checkConnection(context.Background(), out, svc, name); !passed {
 			failed = true
 		}
 	}
@@ -54,7 +54,10 @@ func runDoctor(args []string) int {
 	return 0
 }
 
-func checkConnection(ctx context.Context, out io.Writer, svc *executor.Service, name string) bool {
+// checkConnection prints doctor's checks for one connection. passed is false
+// when it cannot connect or discover the schema; canWrite reports a role that
+// could change data.
+func checkConnection(ctx context.Context, out io.Writer, svc *executor.Service, name string) (passed, canWrite bool) {
 	for _, c := range svc.Connections() {
 		if c.Name == name {
 			fmt.Fprintf(out, "\n%s (%s)", c.Name, c.Dialect)
@@ -68,7 +71,7 @@ func checkConnection(ctx context.Context, out io.Writer, svc *executor.Service, 
 	d, err := svc.Diagnose(ctx, name)
 	if err != nil {
 		fmt.Fprintf(out, "  fail  %v\n", err)
-		return false
+		return false, false
 	}
 	fmt.Fprintf(out, "  ok    connected in %v: %s, database %s, user %s\n",
 		time.Since(start).Round(time.Millisecond), d.Server, d.Database, d.User)
@@ -85,15 +88,15 @@ func checkConnection(ctx context.Context, out io.Writer, svc *executor.Service, 
 	sc, err := svc.Introspect(ctx, name)
 	if err != nil {
 		fmt.Fprintf(out, "  fail  schema discovery: %v\n", err)
-		return false
+		return false, d.CanWrite
 	}
 	tables, described, columns, describedCols := describedCounts(sc)
-	fmt.Fprintf(out, "  ok    discovered %d tables and %d columns in %v; the catalog describes %d of the tables and %d of the columns\n",
-		tables, columns, time.Since(start).Round(time.Millisecond), described, describedCols)
+	fmt.Fprintf(out, "  ok    discovered %s and %s in %v; the catalog describes %d of the tables and %d of the columns\n",
+		count(tables, "table"), count(columns, "column"), time.Since(start).Round(time.Millisecond), described, describedCols)
 	if tables > 0 && described+describedCols == 0 {
 		fmt.Fprintln(out, "  warn  no table or column comments: agents must guess codes and units from names (add COMMENT ON TABLE/COLUMN)")
 	}
-	return true
+	return true, d.CanWrite
 }
 
 func describedCounts(sc schema.Schema) (tables, described, columns, describedCols int) {
@@ -110,4 +113,12 @@ func describedCounts(sc schema.Schema) (tables, described, columns, describedCol
 		}
 	}
 	return
+}
+
+// count renders "1 table" or "3 tables".
+func count(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
 }
