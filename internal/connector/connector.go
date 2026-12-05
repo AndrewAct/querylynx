@@ -130,6 +130,24 @@ func AsQueryError(err error) (*QueryError, bool) {
 	return qe, ok
 }
 
+// Diagnosis describes a connection's server and role for `querylynx doctor`.
+type Diagnosis struct {
+	Server   string // product and version, e.g. "PostgreSQL 17.2"
+	User     string
+	Database string
+	// CanWrite is true when the role could change data outside QueryLynx's
+	// read-only transaction: write privileges, object creation, or superuser.
+	CanWrite bool
+	// Findings explain CanWrite and any other limit the backend cannot enforce,
+	// one sentence each.
+	Findings []string
+}
+
+// Diagnoser is implemented by connectors that can report on their role.
+type Diagnoser interface {
+	Diagnose(ctx context.Context) (Diagnosis, error)
+}
+
 // Connector is the interface every database backend must implement.
 // Adding a backend: see .claude/skills/add-connector/SKILL.md.
 type Connector interface {

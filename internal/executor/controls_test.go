@@ -11,6 +11,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"querylynx/internal/config"
 	"querylynx/internal/connector"
 	"querylynx/internal/executor"
 	"querylynx/internal/executor/protocol"
@@ -29,11 +30,6 @@ func TestPostgresExecutionControls(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
 	client := dialExecutor(ctx, t, connector.ExecutionPolicy{StatementTimeout: timeout})
-	const connID = "controls"
-	if err := client.OpenConnection(ctx, connID, "postgres", dsn); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = client.CloseConnection(context.Background(), connID) })
 
 	tests := []struct {
 		name      string
@@ -85,9 +81,20 @@ func TestPostgresExecutionControls(t *testing.T) {
 	}
 }
 
+// connID names the fixture in the test configuration. The connection string
+// comes from QUERYLYNX_TEST_DSN through dsn_env, as it would for a user.
+const connID = "fleet"
+
+// dialExecutor serves the fixture connection over Streamable HTTP, the
+// transport of `querylynx serve`, and returns a client connected to it.
 func dialExecutor(ctx context.Context, t *testing.T, policy connector.ExecutionPolicy) *executorclient.Client {
 	t.Helper()
-	server := executor.NewMCPServer(executor.NewService(policy))
+	cfg := config.Config{Connections: map[string]config.Connection{
+		connID: {DSNEnv: "QUERYLYNX_TEST_DSN", Description: "fleet fixture"},
+	}}
+	svc := executor.NewService(policy, cfg)
+	t.Cleanup(func() { _ = svc.Close() })
+	server := executor.NewMCPServer(svc)
 	httpServer := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return server
 	}, nil))
@@ -111,11 +118,6 @@ func TestPostgresRowCap(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
 	client := dialExecutor(ctx, t, connector.ExecutionPolicy{RowCap: rowCap})
-	const connID = "rowcap"
-	if err := client.OpenConnection(ctx, connID, "postgres", dsn); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = client.CloseConnection(context.Background(), connID) })
 
 	tests := []struct {
 		name      string

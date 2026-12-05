@@ -29,24 +29,23 @@ if [ "$(psql -X -Atc 'select count(*) from trips where id = 6')" != "1" ]; then
 fi
 
 # Both servers use the same writable role. QueryLynx's timeout is shortened from
-# its 30s default so the run is quick; Toolbox keeps its defaults.
-(cd "$repo" && go build -o "$work/querylynx-executor" ./cmd/executor)
-EXECUTOR_ADDR=127.0.0.1:18081 QUERYLYNX_STATEMENT_TIMEOUT=2s \
-	"$work/querylynx-executor" >"$work/querylynx.log" 2>&1 &
+# its 30s default so the run is quick; Toolbox keeps its defaults. QueryLynx's
+# connection string has no password: the driver reads PGPASSWORD.
+(cd "$repo" && go build -o "$work/querylynx" ./cmd/querylynx)
+cat >"$work/querylynx.json" <<EOF
+{"connections": {"cmp": {"dsn": "postgres://$PGUSER@$PGHOST:$PGPORT/$PGDATABASE?sslmode=disable"}}}
+EOF
+QUERYLYNX_STATEMENT_TIMEOUT=2s "$work/querylynx" serve --addr 127.0.0.1:18081 \
+	--config "$work/querylynx.json" >"$work/querylynx.log" 2>&1 &
 POSTGRES_HOST=$PGHOST POSTGRES_PORT=$PGPORT POSTGRES_DATABASE=$PGDATABASE \
 	POSTGRES_USER=$PGUSER POSTGRES_PASSWORD=$PGPASSWORD \
 	"$TOOLBOX_BIN" --prebuilt postgres --port 15000 >"$work/toolbox.log" 2>&1 &
 sleep 3
 
-dsn="postgres://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/$PGDATABASE?sslmode=disable"
 ql() { python3 -I "$here/mcpcall.py" http://127.0.0.1:18081 validate_and_execute \
-	"$(python3 -Ic 'import json,sys; print(json.dumps({"connection_id": "cmp", "query": sys.argv[1]}))' "$1")"; }
+	"$(python3 -Ic 'import json,sys; print(json.dumps({"connection": "cmp", "query": sys.argv[1]}))' "$1")"; }
 tb() { python3 -I "$here/mcpcall.py" http://127.0.0.1:15000/mcp execute_sql \
 	"$(python3 -Ic 'import json,sys; print(json.dumps({"sql": sys.argv[1]}))' "$1")"; }
-
-# QueryLynx registers connections for the whole process; open one up front.
-python3 -I "$here/mcpcall.py" http://127.0.0.1:18081 open_connection \
-	"$(python3 -Ic 'import json,sys; print(json.dumps({"connection_id": "cmp", "dialect": "postgres", "dsn": sys.argv[1]}))' "$dsn")" >/dev/null
 
 write='WITH gone AS (DELETE FROM trips WHERE id = 6 RETURNING id) SELECT count(*) FROM gone'
 slow='SELECT pg_sleep(5)'

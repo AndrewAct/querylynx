@@ -89,6 +89,8 @@ act on.
 ## Reproduce
 
 [`docs/comparison/run.sh`](comparison/run.sh) builds QueryLynx, starts both servers
-against a disposable database loaded with the fleet fixture, sends the three
-probes, and prints one JSON line per call. The write probe deletes a row when a
+(QueryLynx as `querylynx serve` with one named connection) against a disposable
+database loaded with the fleet fixture, sends the three probes, and prints one
+JSON line per call. A rerun through `querylynx serve` on 2026-12-04 gave the
+results above. The write probe deletes a row when a
 server allows it, so reload the fixture afterwards.

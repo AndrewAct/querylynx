@@ -3,19 +3,13 @@ package executor_test
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"querylynx/internal/connector"
-	"querylynx/internal/executor"
-	"querylynx/internal/executorclient"
 )
 
 func TestPostgresFleet(t *testing.T) {
@@ -26,26 +20,7 @@ func TestPostgresFleet(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	server := executor.NewMCPServer(executor.NewService(connector.ExecutionPolicy{}))
-	httpServer := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
-		return server
-	}, nil))
-	t.Cleanup(httpServer.Close)
-
-	client, err := executorclient.Dial(ctx, httpServer.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = client.Close() })
-	const connID = "fleet"
-	if err := client.OpenConnection(ctx, connID, "postgres", dsn); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := client.CloseConnection(ctx, connID); err != nil {
-			t.Errorf("close connection: %v", err)
-		}
-	})
+	client := dialExecutor(ctx, t, connector.ExecutionPolicy{})
 
 	schema, err := client.Introspect(ctx, connID)
 	if err != nil {

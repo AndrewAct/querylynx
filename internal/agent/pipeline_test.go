@@ -61,13 +61,13 @@ func TestPipelineRepairsSQL(t *testing.T) {
 	})
 
 	pipeline := &agent.Pipeline{
-		ConnectionID: "fleet",
-		Dialect:      "postgres",
-		Schema:       schema.Schema{Tables: []schema.Table{{Name: "vehicles"}}},
-		Intent:       intent.NewStub(),
-		Router:       rag.NewLLMRouter(model),
-		Generator:    sql.NewGenerator(model),
-		Executor:     exec,
+		Connection: "fleet",
+		Dialect:    "postgres",
+		Schema:     schema.Schema{Tables: []schema.Table{{Name: "vehicles"}}},
+		Intent:     intent.NewStub(),
+		Router:     rag.NewLLMRouter(model),
+		Generator:  sql.NewGenerator(model),
+		Executor:   exec,
 	}
 	answer, err := pipeline.Run(t.Context(), "How many vehicles?")
 	if err != nil {
@@ -111,13 +111,13 @@ func TestPipelineStopsOnNonRetryableError(t *testing.T) {
 	})
 
 	pipeline := &agent.Pipeline{
-		ConnectionID: "fleet",
-		Dialect:      "postgres",
-		Schema:       schema.Schema{Tables: []schema.Table{{Name: "vehicles"}}},
-		Intent:       intent.NewStub(),
-		Router:       rag.NewLLMRouter(model),
-		Generator:    sql.NewGenerator(model),
-		Executor:     exec,
+		Connection: "fleet",
+		Dialect:    "postgres",
+		Schema:     schema.Schema{Tables: []schema.Table{{Name: "vehicles"}}},
+		Intent:     intent.NewStub(),
+		Router:     rag.NewLLMRouter(model),
+		Generator:  sql.NewGenerator(model),
+		Executor:   exec,
 	}
 	answer, err := pipeline.Run(t.Context(), "How many vehicles?")
 	var te *protocol.ToolError

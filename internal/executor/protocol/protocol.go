@@ -11,33 +11,20 @@ import (
 
 // Server identity advertised over MCP.
 const (
-	ServerName    = "querylynx-executor"
+	ServerName    = "querylynx"
 	ServerVersion = "0.1.0"
 )
 
-// Tool names exposed by the Executor MCP server.
+// Tool names exposed by the Executor MCP server. Connections come from the
+// local configuration; no tool opens one from a connection string.
 const (
-	ToolOpenConnection     = "open_connection"
 	ToolIntrospect         = "introspect"
 	ToolValidateAndExecute = "validate_and_execute"
-	ToolCloseConnection    = "close_connection"
 )
 
-// OpenConnectionInput opens a read-only DB connection under a connection id.
-type OpenConnectionInput struct {
-	ConnectionID string `json:"connection_id" jsonschema:"unique id for this connection session"`
-	Dialect      string `json:"dialect" jsonschema:"database dialect, e.g. postgres"`
-	DSN          string `json:"dsn" jsonschema:"read-only data source name / connection string"`
-}
-
-// OpenConnectionOutput acknowledges a successful open.
-type OpenConnectionOutput struct {
-	OK bool `json:"ok"`
-}
-
-// IntrospectInput identifies the connection to introspect.
+// IntrospectInput names the connection to introspect.
 type IntrospectInput struct {
-	ConnectionID string `json:"connection_id"`
+	Connection string `json:"connection" jsonschema:"name of a configured connection"`
 }
 
 // IntrospectOutput carries the dialect-neutral schema.
@@ -47,8 +34,8 @@ type IntrospectOutput struct {
 
 // ValidateAndExecuteInput is a query to validate and read-only-execute.
 type ValidateAndExecuteInput struct {
-	ConnectionID string `json:"connection_id"`
-	Query        string `json:"query" jsonschema:"the SQL query to validate and execute"`
+	Connection string `json:"connection" jsonschema:"name of a configured connection"`
+	Query      string `json:"query" jsonschema:"the SQL query to validate and execute"`
 }
 
 // ValidateAndExecuteOutput carries the query result.
@@ -74,13 +61,3 @@ type ToolError struct {
 }
 
 func (e *ToolError) Error() string { return e.Code + ": " + e.Message }
-
-// CloseConnectionInput identifies the connection to close.
-type CloseConnectionInput struct {
-	ConnectionID string `json:"connection_id"`
-}
-
-// CloseConnectionOutput acknowledges a close.
-type CloseConnectionOutput struct {
-	OK bool `json:"ok"`
-}

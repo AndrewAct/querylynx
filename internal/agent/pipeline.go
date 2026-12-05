@@ -35,7 +35,7 @@ const (
 // QueryExecutor runs a query through the executor's security boundary
 // (validate + read-only execute). Satisfied by executorclient.Client.
 type QueryExecutor interface {
-	ValidateAndExecute(ctx context.Context, connectionID, query string) (connector.Result, error)
+	ValidateAndExecute(ctx context.Context, connection, query string) (connector.Result, error)
 }
 
 // Stage is one entry in the explainability trace — a controllable decision, not
@@ -64,13 +64,13 @@ type Answer struct {
 
 // Pipeline holds the per-session stages and configuration.
 type Pipeline struct {
-	ConnectionID string
-	Dialect      string
-	Schema       schema.Schema
-	Intent       intent.Classifier
-	Router       rag.TableRouter
-	Generator    *sql.Generator
-	Executor     QueryExecutor
+	Connection string
+	Dialect    string
+	Schema     schema.Schema
+	Intent     intent.Classifier
+	Router     rag.TableRouter
+	Generator  *sql.Generator
+	Executor   QueryExecutor
 }
 
 // Run executes the full pipeline for one question under a 30s total SLA.
@@ -157,7 +157,7 @@ func (p *Pipeline) execute(ctx context.Context, query string) (connector.Result,
 	ectx, cancel := context.WithTimeout(ctx, execTimeout)
 	defer cancel()
 	start := time.Now()
-	res, err := p.Executor.ValidateAndExecute(ectx, p.ConnectionID, query)
+	res, err := p.Executor.ValidateAndExecute(ectx, p.Connection, query)
 	return res, time.Since(start).Milliseconds(), err
 }
 

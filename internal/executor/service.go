@@ -1,69 +1,93 @@
 // Package executor is the MCP Executor's core: it owns live database connections
 // and is the component that actually touches user databases. The security boundary
-// lives here — read-only credentials plus the connector's read-only transaction.
-// The agent never touches a database directly; it goes through this service (over MCP).
+// lives here: read-only credentials plus the connector's read-only transaction.
+// Callers name a configured connection; connection strings never cross MCP.
 package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"sync"
+	"time"
 
+	"querylynx/internal/config"
 	"querylynx/internal/connector"
 	"querylynx/internal/connector/registry"
 	"querylynx/internal/schema"
 )
 
-// Service holds one open Connector per registered connection_id. Every
-// connection it opens enforces the same ExecutionPolicy.
-type Service struct {
-	mu     sync.RWMutex
-	conns  map[string]connector.Connector
-	policy connector.ExecutionPolicy
+// connectTimeout bounds opening a connection (including the server round trip
+// that confirms it), so an unreachable host fails a tool call instead of hanging it.
+const connectTimeout = 15 * time.Second
+
+// ConnectionInfo is what a caller may learn about a configured connection: its
+// name, dialect, and description, never its connection string.
+type ConnectionInfo struct {
+	Name        string `json:"name"`
+	Dialect     string `json:"dialect"`
+	Description string `json:"description,omitempty"`
 }
 
-// NewService returns an empty Service; zero policy fields take defaults.
-func NewService(policy connector.ExecutionPolicy) *Service {
-	return &Service{conns: make(map[string]connector.Connector), policy: policy.WithDefaults()}
+// Service serves the connections named in a Config. Each opens on first use and
+// stays open until Close. Every connection enforces the same ExecutionPolicy.
+type Service struct {
+	policy  connector.ExecutionPolicy
+	entries map[string]*entry // fixed at construction; each entry locks itself
+	names   []string
+	getenv  func(string) string
+}
+
+type entry struct {
+	spec config.Connection
+	mu   sync.Mutex // held while opening, so concurrent first calls open once
+	conn connector.Connector
+}
+
+// NewService serves cfg's connections under policy; zero policy fields take defaults.
+// Connection strings are resolved from the environment when a connection opens.
+func NewService(policy connector.ExecutionPolicy, cfg config.Config) *Service {
+	s := &Service{
+		policy:  policy.WithDefaults(),
+		entries: make(map[string]*entry, len(cfg.Connections)),
+		names:   cfg.Names(),
+		getenv:  os.Getenv,
+	}
+	for name, spec := range cfg.Connections {
+		s.entries[name] = &entry{spec: spec}
+	}
+	return s
 }
 
 // Policy returns the execution limits applied to every connection.
 func (s *Service) Policy() connector.ExecutionPolicy { return s.policy }
 
-// OpenConnection opens a read-only connection for dialect/dsn and registers it
-// under connectionID. New() pings, so a bad DSN fails here with a clear error.
-// If connectionID is already registered, the previous connection is closed.
-func (s *Service) OpenConnection(ctx context.Context, connectionID, dialect, dsn string) error {
-	if connectionID == "" {
-		return fmt.Errorf("executor: connection_id is required")
+// Connections lists the configured connections in name order.
+func (s *Service) Connections() []ConnectionInfo {
+	out := make([]ConnectionInfo, 0, len(s.names))
+	for _, name := range s.names {
+		spec := s.entries[name].spec
+		out = append(out, ConnectionInfo{Name: name, Dialect: spec.DialectName(), Description: spec.Description})
 	}
-	c, err := registry.New(ctx, dialect, connector.Config{DSN: dsn, Policy: s.policy})
-	if err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if old, ok := s.conns[connectionID]; ok {
-		_ = old.Close()
-	}
-	s.conns[connectionID] = c
-	return nil
+	return out
 }
 
-// Introspect returns the schema for a registered connection.
-func (s *Service) Introspect(ctx context.Context, connectionID string) (schema.Schema, error) {
-	c, err := s.get(connectionID)
+// Introspect returns the schema of the named connection.
+func (s *Service) Introspect(ctx context.Context, name string) (schema.Schema, error) {
+	c, err := s.connect(ctx, name)
 	if err != nil {
 		return schema.Schema{}, err
 	}
 	return c.Introspect(ctx)
 }
 
-// ValidateAndExecute is the security gate. Validate runs the structural allowlist
-// and injects LIMIT; Execute runs read-only. Both run here, in code, after the LLM
-// has generated the query — so a jailbroken model cannot bypass either step.
-func (s *Service) ValidateAndExecute(ctx context.Context, connectionID, query string) (connector.Result, error) {
-	c, err := s.get(connectionID)
+// ValidateAndExecute is the security gate. Validate runs the structural allowlist;
+// Execute runs read-only under the policy. Both run here, in code, after a model
+// has written the query, so a jailbroken model cannot bypass either step.
+func (s *Service) ValidateAndExecute(ctx context.Context, name, query string) (connector.Result, error) {
+	c, err := s.connect(ctx, name)
 	if err != nil {
 		return connector.Result{}, err
 	}
@@ -74,24 +98,61 @@ func (s *Service) ValidateAndExecute(ctx context.Context, connectionID, query st
 	return c.Execute(ctx, safe)
 }
 
-// CloseConnection closes and unregisters a connection. Unknown ids are a no-op.
-func (s *Service) CloseConnection(connectionID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	c, ok := s.conns[connectionID]
-	if !ok {
-		return nil
+// Diagnose reports on the named connection's server and role.
+func (s *Service) Diagnose(ctx context.Context, name string) (connector.Diagnosis, error) {
+	c, err := s.connect(ctx, name)
+	if err != nil {
+		return connector.Diagnosis{}, err
 	}
-	delete(s.conns, connectionID)
-	return c.Close()
+	d, ok := c.(connector.Diagnoser)
+	if !ok {
+		return connector.Diagnosis{}, fmt.Errorf("executor: %s connector cannot report on its role", c.Dialect())
+	}
+	return d.Diagnose(ctx)
 }
 
-func (s *Service) get(connectionID string) (connector.Connector, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	c, ok := s.conns[connectionID]
-	if !ok {
-		return nil, fmt.Errorf("executor: unknown connection_id %q", connectionID)
+// Close closes every open connection.
+func (s *Service) Close() error {
+	var errs []error
+	for _, e := range s.entries {
+		e.mu.Lock()
+		if e.conn != nil {
+			errs = append(errs, e.conn.Close())
+			e.conn = nil
+		}
+		e.mu.Unlock()
 	}
+	return errors.Join(errs...)
+}
+
+// connect returns the named connection, opening it on first use. A failed open
+// is not cached, so the next call retries (for example after the user fixes
+// the environment and the host restarts the tool call).
+func (s *Service) connect(ctx context.Context, name string) (connector.Connector, error) {
+	e, ok := s.entries[name]
+	if !ok {
+		return nil, fmt.Errorf("executor: unknown connection %q; configured: %s", name, strings.Join(s.names, ", "))
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.conn != nil {
+		return e.conn, nil
+	}
+	dsn, err := e.spec.ResolveDSN(s.getenv)
+	if err != nil {
+		return nil, fmt.Errorf("executor: connection %q: %w", name, err)
+	}
+	octx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	start := time.Now()
+	c, err := registry.New(octx, e.spec.DialectName(), connector.Config{DSN: dsn, Policy: s.policy})
+	if err != nil {
+		return nil, &connector.QueryError{
+			Code:    connector.CodeConnection,
+			Elapsed: time.Since(start),
+			Err:     fmt.Errorf("open connection %q: %w", name, err),
+		}
+	}
+	e.conn = c
 	return c, nil
 }

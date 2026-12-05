@@ -40,7 +40,8 @@ jobs:
         run: |
           docker exec -i "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d querylynx_test < internal/executor/testdata/fleet.sql
           docker exec "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d querylynx_test -c "ALTER ROLE querylynx_test_ro PASSWORD 'fixture-reader';"
-      - name: Verify the executor over HTTP MCP
+      - name: Verify the executor over stdio and HTTP MCP
         env:
           QUERYLYNX_TEST_DSN: postgres://querylynx_test_ro:fixture-reader@127.0.0.1:${{ job.services.postgres.ports[5432] }}/querylynx_test?sslmode=disable
+          QUERYLYNX_TEST_WRITER_DSN: postgres://postgres:fixture-admin@127.0.0.1:${{ job.services.postgres.ports[5432] }}/querylynx_test?sslmode=disable
         run: make test-postgres

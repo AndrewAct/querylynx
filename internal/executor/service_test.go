@@ -1,0 +1,59 @@
+package executor
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"querylynx/internal/config"
+	"querylynx/internal/connector"
+)
+
+func newTestService(env map[string]string) *Service {
+	s := NewService(connector.ExecutionPolicy{}, config.Config{Connections: map[string]config.Connection{
+		"fleet":   {DSNEnv: "FLEET_DSN", Description: "EV fleet"},
+		"billing": {DSN: "postgres://reader@127.0.0.1:1/billing"},
+	}})
+	s.getenv = func(k string) string { return env[k] }
+	return s
+}
+
+func TestServiceConnectionErrors(t *testing.T) {
+	s := newTestService(map[string]string{})
+	ctx := context.Background()
+
+	_, err := s.Introspect(ctx, "nope")
+	if err == nil || !strings.Contains(err.Error(), `unknown connection "nope"; configured: billing, fleet`) {
+		t.Fatalf("unknown name: %v", err)
+	}
+	_, err = s.ValidateAndExecute(ctx, "fleet", "SELECT 1")
+	if err == nil || !strings.Contains(err.Error(), "FLEET_DSN is unset") {
+		t.Fatalf("missing secret: %v", err)
+	}
+}
+
+// TestServiceSecretStaysOutOfErrors: a failed open must not echo the
+// connection string, which can hold a password, back to the model.
+func TestServiceSecretStaysOutOfErrors(t *testing.T) {
+	const secret = "s3cret-pw"
+	s := newTestService(map[string]string{"FLEET_DSN": "postgres://reader:" + secret + "@127.0.0.1:1/fleet?connect_timeout=2"})
+	_, err := s.Introspect(context.Background(), "fleet")
+	qe, ok := connector.AsQueryError(err)
+	if !ok || qe.Code != connector.CodeConnection {
+		t.Fatalf("want a connection_error, got %T: %v", err, err)
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("error leaks the password: %v", err)
+	}
+}
+
+func TestServiceConnections(t *testing.T) {
+	got := newTestService(nil).Connections()
+	if len(got) != 2 || got[0].Name != "billing" || got[1].Name != "fleet" || got[1].Description != "EV fleet" || got[1].Dialect != "postgres" {
+		t.Fatalf("connections %+v", got)
+	}
+	desc := describeConnections(got)
+	if desc != `Connections: "billing" (postgres); "fleet" (postgres: EV fleet).` {
+		t.Fatalf("description %s", desc)
+	}
+}

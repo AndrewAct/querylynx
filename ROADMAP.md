@@ -18,8 +18,9 @@ trip distance, energy use—from the agent you already use.
 
 ## Current position
 
-Phase 0 is incomplete. PostgreSQL discovery/execution, four MCP tools over HTTP,
-and an optional LLM-backed CLI pipeline exist. A fixed fleet fixture and Go tests
+Phase 0 is incomplete. PostgreSQL discovery/execution, a single `querylynx`
+binary serving two MCP tools over stdio or HTTP for named connections, and an
+optional LLM-backed CLI pipeline exist. A fixed fleet fixture and Go tests
 cover seven reference queries, SQL repair, and basic query validation. Two of the
 questions depend on table and column comments, which discovery now returns. The CI
 workflow uses a fresh Postgres service for the HTTP MCP test. The hosted fixture
@@ -56,6 +57,18 @@ rows with a cap of 10 before the change). A server-side cursor was tried first a
 dropped: identical FETCH text let pgx reuse a stale result description, and
 `pg_stat_activity` showed the FETCH instead of the query.
 
+Later on 2026-12-04, `cmd/agent` and `cmd/executor` became one `querylynx` binary
+(`mcp`, `serve`, `doctor`, `ask`). Tools take a connection name from a JSON config
+file; the connection string comes from the variable named by `dsn_env`, or from
+`dsn` only when it holds no password. `open_connection` and `close_connection`
+are gone, so no tool argument carries a DSN. A test drives `querylynx mcp` over
+real pipes, including failing calls, and fails on any stdout line that is not
+JSON-RPC; it went red when a stray print was added. Against local PostgreSQL 17,
+`doctor` reported no write access for the fixture reader, warned for a DML-granted
+role and for a superuser, and failed clearly for an unset variable and an
+unreachable host. The Toolbox comparison rerun through `querylynx serve` gave the
+same results.
+
 ## Phase 0 — Finish the Postgres slice (now)
 
 - [x] Add a fixed, disposable fleet fixture with reference SQL and expected
@@ -86,20 +99,20 @@ dropped: identical FETCH text let pgx reuse a stale result description, and
 **Done when:** another developer can reproduce the run; reference results match;
 execution-control checks pass. SQL execution success alone is not correctness.
 
-**Next action:** Andrew reloads the Neon demo; then the CLI answer comparison. Phase 1 continues in parallel with
-the single binary and stdio `mcp` subcommand.
+**Next action:** Andrew reloads the Neon demo; then the CLI answer comparison
+(`querylynx ask`). Phase 1 continues in parallel with the tool redesign and traces.
 
 ## Phase 1 — Local binary in two agents
 
 - [x] Publish a reproducible comparison with a general database MCP server:
       [docs/comparison-mcp-toolbox.md](docs/comparison-mcp-toolbox.md) and
       `docs/comparison/run.sh` (write, timeout, row cap, truncation).
-- [ ] Merge the agent and executor commands into one `querylynx` binary with an
+- [x] Merge the agent and executor commands into one `querylynx` binary with an
       `mcp` subcommand over stdio; keep HTTP as optional `serve`. Test that stdio
       mode writes nothing but protocol messages to stdout.
-- [ ] Configure named connections in local config with secrets from the
+- [x] Configure named connections in local config with secrets from the
       environment; tools take a connection name, never a DSN.
-- [ ] Add `querylynx doctor`: report the connection, and warn when the role can write.
+- [x] Add `querylynx doctor`: report the connection, and warn when the role can write.
 - [ ] Redesign tools so the trace builds itself: a required `question` on the
       query tool, `describe_tables(tables, reason)`, and a `trace_id` plus result
       metadata (elapsed, rows, truncated, error class) in every result.

@@ -1,5 +1,5 @@
 // Package executorclient is the agent-side handle to the MCP Executor. It speaks
-// MCP (Streamable HTTP) and exposes typed methods that mirror the executor's tools,
+// MCP (in process or over Streamable HTTP) and exposes typed methods that mirror the executor's tools,
 // so the rest of the agent never deals with raw tool calls. It imports only the
 // shared protocol DTOs — no pgx, no connector implementations.
 package executorclient
@@ -23,13 +23,31 @@ type Client struct {
 	session *mcp.ClientSession
 }
 
-// Dial connects to the executor's MCP endpoint (Streamable HTTP, e.g.
-// http://localhost:8081) and performs the MCP initialize handshake.
+// Dial connects to an executor's MCP endpoint over Streamable HTTP (for example
+// `querylynx serve` at http://127.0.0.1:8081) and performs the initialize handshake.
 func Dial(ctx context.Context, endpoint string) (*Client, error) {
-	c := mcp.NewClient(&mcp.Implementation{Name: "querylynx-agent", Version: "0.1.0"}, nil)
-	session, err := c.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: endpoint}, nil)
+	c, err := connect(ctx, &mcp.StreamableClientTransport{Endpoint: endpoint})
 	if err != nil {
 		return nil, fmt.Errorf("executorclient: connect %s: %w", endpoint, err)
+	}
+	return c, nil
+}
+
+// InProcess connects to server over an in-memory MCP transport. The CLI uses it
+// so its queries cross the same tool boundary as a host agent's, without a second process.
+func InProcess(ctx context.Context, server *mcp.Server) (*Client, error) {
+	clientT, serverT := mcp.NewInMemoryTransports()
+	if _, err := server.Connect(ctx, serverT, nil); err != nil {
+		return nil, fmt.Errorf("executorclient: start in-process server: %w", err)
+	}
+	return connect(ctx, clientT)
+}
+
+func connect(ctx context.Context, t mcp.Transport) (*Client, error) {
+	c := mcp.NewClient(&mcp.Implementation{Name: "querylynx-agent", Version: protocol.ServerVersion}, nil)
+	session, err := c.Connect(ctx, t, nil)
+	if err != nil {
+		return nil, err
 	}
 	return &Client{session: session}, nil
 }
@@ -37,17 +55,9 @@ func Dial(ctx context.Context, endpoint string) (*Client, error) {
 // Close ends the MCP session.
 func (c *Client) Close() error { return c.session.Close() }
 
-// OpenConnection asks the executor to open a read-only DB connection.
-func (c *Client) OpenConnection(ctx context.Context, connectionID, dialect, dsn string) error {
-	_, err := call[protocol.OpenConnectionOutput](ctx, c, protocol.ToolOpenConnection, protocol.OpenConnectionInput{
-		ConnectionID: connectionID, Dialect: dialect, DSN: dsn,
-	})
-	return err
-}
-
-// Introspect returns the schema of a registered connection.
-func (c *Client) Introspect(ctx context.Context, connectionID string) (schema.Schema, error) {
-	out, err := call[protocol.IntrospectOutput](ctx, c, protocol.ToolIntrospect, protocol.IntrospectInput{ConnectionID: connectionID})
+// Introspect returns the schema of a configured connection.
+func (c *Client) Introspect(ctx context.Context, connection string) (schema.Schema, error) {
+	out, err := call[protocol.IntrospectOutput](ctx, c, protocol.ToolIntrospect, protocol.IntrospectInput{Connection: connection})
 	if err != nil {
 		return schema.Schema{}, err
 	}
@@ -55,20 +65,14 @@ func (c *Client) Introspect(ctx context.Context, connectionID string) (schema.Sc
 }
 
 // ValidateAndExecute runs a query through the executor's security boundary.
-func (c *Client) ValidateAndExecute(ctx context.Context, connectionID, query string) (connector.Result, error) {
+func (c *Client) ValidateAndExecute(ctx context.Context, connection, query string) (connector.Result, error) {
 	out, err := call[protocol.ValidateAndExecuteOutput](ctx, c, protocol.ToolValidateAndExecute, protocol.ValidateAndExecuteInput{
-		ConnectionID: connectionID, Query: query,
+		Connection: connection, Query: query,
 	})
 	if err != nil {
 		return connector.Result{}, err
 	}
 	return out.Result, nil
-}
-
-// CloseConnection closes a registered connection.
-func (c *Client) CloseConnection(ctx context.Context, connectionID string) error {
-	_, err := call[protocol.CloseConnectionOutput](ctx, c, protocol.ToolCloseConnection, protocol.CloseConnectionInput{ConnectionID: connectionID})
-	return err
 }
 
 // call invokes a tool, surfaces tool-level errors (IsError) as Go errors, and
