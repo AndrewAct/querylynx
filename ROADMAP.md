@@ -173,8 +173,9 @@ execution-control checks pass. SQL execution success alone is not correctness.
 fallback where no keychain exists, and as an opt-in (`--password-store file`), so
 every platform and every future connector keeps the same paste-and-save flow. Then
 document `connect` in README and the walkthrough, and rerun both hosts registered by
-`connect` instead of by hand. Open for Andrew: a second database on Neon for the
-multi-database demo, and whether MySQL comes before or after the 2026-12-10 demo.
+`connect` instead of by hand. Decided 2026-12-05: add a second Neon database, `shop`
+(repair tickets keyed by VIN, its own read-only role, a reloadable fixture in the
+repository), for the multi-database demo; MySQL waits until after the 2026-12-10 demo.
 
 ## Phase 1 — Local binary in two agents
 
