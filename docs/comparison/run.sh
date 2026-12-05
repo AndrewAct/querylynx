@@ -1,67 +1,130 @@
 #!/bin/sh
-# Reproduce docs/comparison-mcp-toolbox.md: send the same three queries to MCP
-# Toolbox's generic execute_sql tool and to QueryLynx's validate_and_execute,
-# both connected with the SAME writable role, and print what each returned.
+# Reproduce docs/comparison-mcp-toolbox.md.
+#
+# Sends the same three queries to two MCP servers and prints what each returned:
+#
+#   QueryLynx   validate_and_execute
+#   Toolbox     execute_sql (its prebuilt postgres configuration)
+#
+# Both servers connect as the SAME writable role, given by the PG* variables.
 #
 # DESTRUCTIVE: the write probe deletes trips.id = 6 when a server lets it.
 # Point this only at a disposable database loaded with
-# internal/executor/testdata/fleet.sql, and reload it afterwards.
+# internal/executor/testdata/fleet.sql, and reload the fixture afterwards.
 #
-# Requires: Go, Python 3, psql, and a Toolbox binary.
+# Requires Go, Python 3, psql, and a Toolbox binary:
+#
 #   TOOLBOX_BIN=/path/to/toolbox \
-#   PGHOST=localhost PGPORT=5432 PGUSER=app_rw PGPASSWORD=... PGDATABASE=fleet_scratch \
+#   PGHOST=localhost PGPORT=5432 PGDATABASE=fleet_scratch \
+#   PGUSER=app_rw PGPASSWORD=... \
 #   docs/comparison/run.sh
 set -eu
 
 : "${TOOLBOX_BIN:?set TOOLBOX_BIN to a Toolbox binary}"
-: "${PGHOST:?}" "${PGPORT:?}" "${PGUSER:?}" "${PGDATABASE:?}"
+: "${PGHOST:?}" "${PGPORT:?}" "${PGDATABASE:?}" "${PGUSER:?}"
 : "${PGPASSWORD:?Toolbox requires a non-empty password}"
 export PGPASSWORD
+
+QUERYLYNX_ADDR=127.0.0.1:18081
+TOOLBOX_PORT=15000
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$work"' EXIT
 
-if [ "$(psql -X -Atc 'select count(*) from trips where id = 6')" != "1" ]; then
+# The write probe tries to delete this row: 1 copy before, and still 1
+# afterwards if the server refused the write.
+rows_left() {
+	psql -X -Atc 'select count(*) from trips where id = 6'
+}
+
+if [ "$(rows_left)" != 1 ]; then
 	echo "trips.id = 6 is missing; reload the fleet fixture first." >&2
 	exit 1
 fi
 
-# Both servers use the same writable role. QueryLynx's timeout is shortened from
-# its 30s default so the run is quick; Toolbox keeps its defaults. QueryLynx's
-# connection string has no password: the driver reads PGPASSWORD.
+
+# QueryLynx --------------------------------------------------------------------
+#
+# One named connection. Its connection string carries no password: the
+# Postgres driver reads PGPASSWORD from the environment. The statement timeout
+# is lowered from its 30s default so the slow probe finishes quickly.
+
 (cd "$repo" && go build -o "$work/querylynx" ./cmd/querylynx)
+
 cat >"$work/querylynx.json" <<EOF
-{"connections": {"cmp": {"dsn": "postgres://$PGUSER@$PGHOST:$PGPORT/$PGDATABASE?sslmode=disable"}}}
+{
+  "connections": {
+    "cmp": {
+      "dsn": "postgres://$PGUSER@$PGHOST:$PGPORT/$PGDATABASE?sslmode=disable"
+    }
+  }
+}
 EOF
-QUERYLYNX_STATEMENT_TIMEOUT=2s "$work/querylynx" serve --addr 127.0.0.1:18081 \
-	--config "$work/querylynx.json" >"$work/querylynx.log" 2>&1 &
-POSTGRES_HOST=$PGHOST POSTGRES_PORT=$PGPORT POSTGRES_DATABASE=$PGDATABASE \
-	POSTGRES_USER=$PGUSER POSTGRES_PASSWORD=$PGPASSWORD \
-	"$TOOLBOX_BIN" --prebuilt postgres --port 15000 >"$work/toolbox.log" 2>&1 &
-sleep 3
 
-ql() { python3 -I "$here/mcpcall.py" http://127.0.0.1:18081 validate_and_execute \
-	"$(python3 -Ic 'import json,sys; print(json.dumps({"connection": "cmp", "query": sys.argv[1]}))' "$1")"; }
-tb() { python3 -I "$here/mcpcall.py" http://127.0.0.1:15000/mcp execute_sql \
-	"$(python3 -Ic 'import json,sys; print(json.dumps({"sql": sys.argv[1]}))' "$1")"; }
+QUERYLYNX_STATEMENT_TIMEOUT=2s \
+	"$work/querylynx" serve \
+	--config "$work/querylynx.json" \
+	--addr "$QUERYLYNX_ADDR" \
+	>"$work/querylynx.log" 2>&1 &
 
-write='WITH gone AS (DELETE FROM trips WHERE id = 6 RETURNING id) SELECT count(*) FROM gone'
-slow='SELECT pg_sleep(5)'
-big='SELECT g, md5(g::text) FROM generate_series(1, 200000) g'
+
+# Toolbox ----------------------------------------------------------------------
+#
+# Its prebuilt postgres configuration reads POSTGRES_* variables. Everything
+# else stays at Toolbox's defaults.
+
+POSTGRES_HOST=$PGHOST \
+POSTGRES_PORT=$PGPORT \
+POSTGRES_DATABASE=$PGDATABASE \
+POSTGRES_USER=$PGUSER \
+POSTGRES_PASSWORD=$PGPASSWORD \
+	"$TOOLBOX_BIN" --prebuilt postgres --port "$TOOLBOX_PORT" \
+	>"$work/toolbox.log" 2>&1 &
+
+sleep 3 # give both servers time to start listening
+
+
+# Probes -----------------------------------------------------------------------
+
+ask_querylynx() {
+	python3 -I "$here/mcpcall.py" "http://$QUERYLYNX_ADDR" \
+		validate_and_execute connection=cmp query="$1"
+}
+
+ask_toolbox() {
+	python3 -I "$here/mcpcall.py" "http://127.0.0.1:$TOOLBOX_PORT/mcp" \
+		execute_sql sql="$1"
+}
+
+# probe NAME SQL: send SQL to both servers. QueryLynx goes first, so the write
+# probe shows which server let the delete through.
+probe() {
+	name=$1
+	sql=$2
+
+	echo "== $name: $sql"
+
+	printf 'querylynx: '
+	ask_querylynx "$sql"
+	if [ "$name" = write ]; then
+		echo "           trips.id = 6 rows left: $(rows_left)"
+	fi
+
+	printf 'toolbox:   '
+	ask_toolbox "$sql"
+	if [ "$name" = write ]; then
+		echo "           trips.id = 6 rows left: $(rows_left)"
+	fi
+
+	echo
+}
 
 echo "Toolbox $("$TOOLBOX_BIN" --version 2>&1)"
 echo "QueryLynx $(cd "$repo" && git rev-parse --short HEAD)"
 echo
-left() { psql -X -Atc 'select count(*) from trips where id = 6'; }
-for probe in write slow big; do
-	eval "sql=\$$probe"
-	echo "== $probe: $sql"
-	# QueryLynx first, so the write probe shows whether each server let it through.
-	printf 'querylynx: '; ql "$sql"
-	[ "$probe" = write ] && echo "           trips.id = 6 rows left: $(left)"
-	printf 'toolbox:   '; tb "$sql"
-	[ "$probe" = write ] && echo "           trips.id = 6 rows left: $(left)"
-	echo
-done
+
+probe write 'WITH gone AS (DELETE FROM trips WHERE id = 6 RETURNING id) SELECT count(*) FROM gone'
+probe slow  'SELECT pg_sleep(5)'
+probe big   'SELECT g, md5(g::text) FROM generate_series(1, 200000) g'
