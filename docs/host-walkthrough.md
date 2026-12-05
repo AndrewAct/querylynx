@@ -148,7 +148,8 @@ codex mcp list
 
 You should see a `querylynx` row with `QUERYLYNX_TEST_DSN=*****` and status
 `enabled`. Codex stores the registration for all folders, with the password, in
-`~/.codex/config.toml`. `codex mcp list` and `codex mcp get` mask the value.
+`~/.codex/config.toml`. `codex mcp list` and `codex mcp get` mask the value, but
+`codex mcp get --json` prints it in clear text: do not run it while recording.
 
 ## 6. Ask Codex
 

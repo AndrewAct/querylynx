@@ -113,6 +113,25 @@ on `/mcp`, has the tester refuse other routes, and discards runs that read the
 repository. A connection configured with a password-free `dsn` plus a pgpass file
 passed `doctor` on Neon, so a host registration need not hold the password.
 
+Later on 2026-12-05 (commit `7edb66d`), passwords moved out of host settings and
+every tool call became a trace event. `querylynx connect NAME` takes a pasted
+connection string, checks it (connect, read-only role, catalog coverage) before
+saving anything, stores the password in the macOS keychain, and writes the rest to
+the config file with `password_from: "keychain"`. It then offers to register
+QueryLynx with Claude Code (user scope) and Codex, with no secret in their settings.
+A keychain spike showed the item's decrypt ACL lists only the binary that stored
+it, pinned by code hash: `security` and other programs get a system prompt, and so
+does a rebuilt querylynx, once. Both tools now take an optional `question` and
+`trace_id` and return `trace_id`; each call is one line in a daily JSONL file and
+one readable line in `querylynx.log` (`tail -f ~/Library/Logs/querylynx/querylynx.log`).
+The acceptance test passed and failed when the contract was broken on purpose.
+Against Neon: `make test-postgres` passed with no failures; connect, doctor through
+the keychain, a stdio session with a failed attempt and a retry in one trace, and
+disconnect all worked, with no password in any log. Two connections (Neon fleet and
+a local repair-shop database) were served at once, and one question used both, the
+agent passing the VIN from one into the other's filter. `~/.pgpass` was rejected as
+the fallback store: it is Postgres-only.
+
 ## Phase 0 — Finish the Postgres slice (now)
 
 - [x] Add a fixed, disposable fleet fixture with reference SQL and expected
@@ -150,9 +169,12 @@ passed `doctor` on Neon, so a host registration need not hold the password.
 **Done when:** another developer can reproduce the run; reference results match;
 execution-control checks pass. SQL execution success alone is not correctness.
 
-**Next action:** decide how a host registration gets the password without storing
-it (the user fills in the password and saves; nothing else). Then the trace ID
-contract (Phase 1) before JSONL.
+**Next action (2026-12-06 morning):** add a QueryLynx-owned password file as the
+fallback where no keychain exists, and as an opt-in (`--password-store file`), so
+every platform and every future connector keeps the same paste-and-save flow. Then
+document `connect` in README and the walkthrough, and rerun both hosts registered by
+`connect` instead of by hand. Open for Andrew: a second database on Neon for the
+multi-database demo, and whether MySQL comes before or after the 2026-12-10 demo.
 
 ## Phase 1 — Local binary in two agents
 
@@ -164,17 +186,20 @@ contract (Phase 1) before JSONL.
       mode writes nothing but protocol messages to stdout.
 - [x] Configure named connections in local config with secrets from the
       environment; tools take a connection name, never a DSN.
+- [x] `querylynx connect` / `disconnect`: check before saving, password in the macOS
+      keychain, offer host registration without secrets.
+- [ ] Password-file fallback where no keychain exists, and `--password-store file`.
 - [x] Add `querylynx doctor`: report the connection, and warn when the role can write.
-- [ ] Redesign tools so the trace builds itself: a required `question` on the
-      query tool, `describe_tables(tables, reason)`, and a `trace_id` plus result
-      metadata (elapsed, rows, truncated, error class) in every result. Define first
-      how one question keeps one ID: the server mints it on the first call that
-      carries a question, later calls pass it back, and a call without one is
-      recorded as orphaned rather than dropped. Acceptance: the same question asked
-      twice concurrently, one with a failed SQL attempt and a retry, yields two
-      complete traces.
-- [ ] Write traces as daily JSONL with row counts and a preview, 30-day retention,
-      and safe concurrent appends; add `querylynx trace` to list and replay them.
+- [x] Trace ID contract: the server mints an ID on the first call that carries a
+      question, later calls pass it back, and a call with neither is recorded as
+      orphaned. Acceptance passed: the same question asked twice concurrently, one
+      with a failed SQL attempt and a retry, yields two complete traces.
+- [ ] Finish the tool redesign: `describe_tables(tables, reason)`, and decide whether
+      `question` becomes required once host runs show how often it is sent (it is
+      optional now; calls without it are orphaned, not refused).
+- [x] Write traces as daily JSONL with row counts and a 5-row preview, 30-day
+      retention, and locked concurrent appends, plus a readable `querylynx.log`.
+- [ ] Add `querylynx trace` to list and replay traces.
 - [ ] Verify the workflow in Claude Code and Codex: discovery, generation, results,
       and recovery from a query error.
 

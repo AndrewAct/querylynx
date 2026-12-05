@@ -29,9 +29,13 @@ acceptance criteria. Read `README.md` for the existing runnable workflow.
 - Keep backend differences in connectors and client differences in integration
   configuration. Prefer standard MCP tools over required client-specific features.
 - Executor enforces execution policy regardless of which model generates a query.
-  Credentials stay out of model-visible tool arguments: tools take a connection
-  name from local configuration, which reads secrets from the environment. Use a
-  Git-ignored `.env` for demo credentials and the owner DSN only for setup.
+  Credentials stay out of model-visible tool arguments and out of host agent
+  settings: tools take a connection name from local configuration, and
+  `querylynx connect` stores the password by connection name in the OS keychain,
+  falling back to a QueryLynx-owned owner-only file, never a database-specific
+  file such as `.pgpass`. Adding a database is paste and save on every platform;
+  `dsn_env` stays for CI. Use a Git-ignored `.env` for demo credentials and the
+  owner DSN only for setup.
 - Execution controls cover both query execution and schema discovery, from one
   execution policy. Enforce result limits in code and report truncation; bound
   discovery statistics and sampling. Set the statement timeout in the database
