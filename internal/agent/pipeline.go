@@ -7,29 +7,35 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 
 	"querylynx/internal/agent/intent"
 	"querylynx/internal/agent/sql"
 	"querylynx/internal/connector"
+	"querylynx/internal/executor/protocol"
 	"querylynx/internal/prompt"
 	"querylynx/internal/rag"
 	"querylynx/internal/schema"
 )
 
+// The executor's ExecutionPolicy owns query time: the database stops a query
+// at the statement timeout (default 30s) and returns a classified error. The
+// client-side execTimeout only guards against a hung transport, so it sits
+// above that default; totalSLA leaves room for one slow query plus model calls.
 const (
-	totalSLA     = 30 * time.Second
+	totalSLA     = 90 * time.Second
 	routeTimeout = 15 * time.Second
 	genTimeout   = 15 * time.Second
-	execTimeout  = 10 * time.Second
+	execTimeout  = 45 * time.Second
 	maxAttempts  = 3
 )
 
 // QueryExecutor runs a query through the executor's security boundary
 // (validate + read-only execute). Satisfied by executorclient.Client.
 type QueryExecutor interface {
-	ValidateAndExecute(ctx context.Context, connectionID, query string) (connector.Result, error)
+	ValidateAndExecute(ctx context.Context, connection, query string) (connector.Result, error)
 }
 
 // Stage is one entry in the explainability trace — a controllable decision, not
@@ -58,13 +64,13 @@ type Answer struct {
 
 // Pipeline holds the per-session stages and configuration.
 type Pipeline struct {
-	ConnectionID string
-	Dialect      string
-	Schema       schema.Schema
-	Intent       intent.Classifier
-	Router       rag.TableRouter
-	Generator    *sql.Generator
-	Executor     QueryExecutor
+	Connection string
+	Dialect    string
+	Schema     schema.Schema
+	Intent     intent.Classifier
+	Router     rag.TableRouter
+	Generator  *sql.Generator
+	Executor   QueryExecutor
 }
 
 // Run executes the full pipeline for one question under a 30s total SLA.
@@ -111,10 +117,15 @@ func (p *Pipeline) Run(ctx context.Context, question string) (*Answer, error) {
 		res, lat, eerr := p.execute(ctx, query)
 		if eerr != nil {
 			p.record(ans, "execution", map[string]any{"attempt": attempt}, lat, eerr)
+			if !retryable(eerr) {
+				// A timeout or a refused write will not be fixed by another
+				// generation; rerunning an expensive query only repeats the cost.
+				return ans, fmt.Errorf("agent: query failed and is not retryable: %w", eerr)
+			}
 			priorErr = eerr.Error()
 			continue
 		}
-		p.record(ans, "execution", map[string]any{"attempt": attempt, "row_count": len(res.Rows)}, lat, nil)
+		p.record(ans, "execution", map[string]any{"attempt": attempt, "row_count": len(res.Rows), "truncated": res.Truncated}, lat, nil)
 		ans.Result = res
 		return ans, nil
 	}
@@ -146,7 +157,7 @@ func (p *Pipeline) execute(ctx context.Context, query string) (connector.Result,
 	ectx, cancel := context.WithTimeout(ctx, execTimeout)
 	defer cancel()
 	start := time.Now()
-	res, err := p.Executor.ValidateAndExecute(ectx, p.ConnectionID, query)
+	res, err := p.Executor.ValidateAndExecute(ectx, p.Connection, query)
 	return res, time.Since(start).Milliseconds(), err
 }
 
@@ -157,6 +168,19 @@ func (p *Pipeline) record(ans *Answer, name string, output any, latencyMS int64,
 		st.Error = err.Error()
 	}
 	ans.Explainability.Stages = append(ans.Explainability.Stages, st)
+}
+
+// retryable reports whether regenerating the SQL can fix err. Errors without a
+// classification keep the default of letting the model try again.
+func retryable(err error) bool {
+	var te *protocol.ToolError
+	if errors.As(err, &te) {
+		return te.Retryable
+	}
+	if qe, ok := connector.AsQueryError(err); ok {
+		return qe.Retryable()
+	}
+	return true
 }
 
 func newTraceID() string {

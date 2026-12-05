@@ -1,16 +1,9 @@
-// Command agent is the QueryLynx orchestrator + interactive CLI. It connects to
-// the MCP Executor, runs a connection wizard (provider -> key -> model -> dialect
-// -> connection), then drops into an ask loop that runs the text2sql pipeline.
-//
-//	Start the executor first (make run-executor), then:  make run-agent
-//	Connects to EXECUTOR_URL (default http://localhost:8081).
 package main
 
 import (
 	"bufio"
 	"context"
 	"fmt"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -18,117 +11,109 @@ import (
 	"golang.org/x/term"
 
 	"querylynx/internal/agent"
+	"querylynx/internal/config"
 	"querylynx/internal/connector"
+	"querylynx/internal/executor"
 	"querylynx/internal/executorclient"
 	llmregistry "querylynx/internal/llm/registry"
 	"querylynx/internal/schema"
 	"querylynx/internal/session"
 )
 
-func main() {
-	execURL := getenv("EXECUTOR_URL", "http://localhost:8081")
-	ctx := context.Background()
-
-	fmt.Println("QueryLynx — natural-language → query gateway (Phase 0)")
-	fmt.Printf("connecting to executor at %s ...\n", execURL)
-
-	client, err := executorclient.Dial(ctx, execURL)
+// runAsk is the built-in pipeline for use without a host agent: it asks for an
+// LLM provider and key, then answers questions about one configured
+// connection. Queries go through an in-process MCP server, so they cross the
+// same tool boundary and policy as a host agent's.
+func runAsk(args []string) int {
+	fs, configPath := newFlags("ask")
+	connection := fs.String("connection", "", "configured connection to query (default: the only one, else a menu)")
+	if fs.Parse(args) != nil {
+		return 2
+	}
+	svc, cfg, err := openService(*configPath)
 	if err != nil {
-		fmt.Printf("\n✗ cannot reach the MCP executor at %s\n", execURL)
-		fmt.Printf("  start it first in another terminal:  make run-executor\n  error: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(os.Stderr, "querylynx: %v\n", err)
+		return 1
+	}
+	defer svc.Close()
+
+	ctx := context.Background()
+	client, err := executorclient.InProcess(ctx, executor.NewMCPServer(svc))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "querylynx: %v\n", err)
+		return 1
 	}
 	defer client.Close()
 
-	reg := session.NewRegistry(client)
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	fmt.Println("QueryLynx: ask in plain English (built-in pipeline)")
 
-	sess := connectWizard(ctx, reg, in)
+	name := *connection
+	if name == "" {
+		name = chooseConnection(cfg, in)
+	}
+	spec, ok := cfg.Connections[name]
+	if !ok {
+		fmt.Fprintf(os.Stderr, "querylynx: unknown connection %q; configured: %v\n", name, cfg.Names())
+		return 2
+	}
+
+	sess := startSession(ctx, client, name, spec.DialectName(), in)
+	if sess == nil {
+		return 1
+	}
 	askLoop(ctx, sess, in)
+	return 0
 }
 
-// ----------------------------------------------------------------------------
-// Connection wizard
-// ----------------------------------------------------------------------------
-
-func connectWizard(ctx context.Context, reg *session.Registry, in *bufio.Scanner) *session.Session {
-	for {
-		provider := chooseProvider(in)
-		apiKey := readAPIKey(provider, in)
-		model := promptDefault(in, fmt.Sprintf("model [%s]", orDefault(llmregistry.DefaultModel(provider), "provider default")), "")
-		dialect := chooseDialect(in)
-		dsn := buildDSN(dialect, in)
-
-		fmt.Println("\nconnecting & exploring schema ...")
-		sess, err := reg.Register(ctx, session.RegisterParams{
-			Provider: provider, APIKey: apiKey, ModelID: model, Dialect: dialect, DSN: dsn,
-		})
-		if err != nil {
-			fmt.Printf("✗ connection failed: %v\n\nlet's try again.\n", err)
-			continue
-		}
-
-		var total int64
-		for _, t := range sess.Schema.Tables {
-			total += t.RowCount
-		}
-		fmt.Printf("\n✓ connected (%s) — found %d tables, %d rows\n", sess.Dialect, len(sess.Schema.Tables), total)
-		for _, t := range sess.Schema.Tables {
-			fmt.Printf("    %-24s %d rows\n", t.Name, t.RowCount)
-		}
-		return sess
+func chooseConnection(cfg config.Config, in *bufio.Scanner) string {
+	names := cfg.Names()
+	if len(names) == 1 {
+		return names[0]
 	}
+	fmt.Println("\nConnection:")
+	for i, name := range names {
+		fmt.Printf("  %d) %s", i+1, name)
+		if d := cfg.Connections[name].Description; d != "" {
+			fmt.Printf(": %s", d)
+		}
+		fmt.Println()
+	}
+	return names[choose(in, "  choose [1]: ", len(names), 1)-1]
+}
+
+// startSession asks for the LLM provider, key, and model, then discovers the
+// schema. It returns nil when discovery fails, since a new key will not fix that.
+func startSession(ctx context.Context, client *executorclient.Client, name, dialect string, in *bufio.Scanner) *session.Session {
+	provider := chooseProvider(in)
+	apiKey := readAPIKey(provider, in)
+	model := promptDefault(in, fmt.Sprintf("model [%s]", orDefault(llmregistry.DefaultModel(provider), "provider default")), "")
+
+	fmt.Printf("\nconnecting to %s and exploring the schema ...\n", name)
+	sess, err := session.New(ctx, client, session.Params{
+		Provider: provider, APIKey: apiKey, ModelID: model, Connection: name, Dialect: dialect,
+	})
+	if err != nil {
+		fmt.Printf("✗ %v\n  run `querylynx doctor %s` to check the connection.\n", err, name)
+		return nil
+	}
+
+	fmt.Printf("\n✓ connected (%s) — found %d tables\n", sess.Dialect, len(sess.Schema.Tables))
+	for _, t := range sess.Schema.Tables {
+		fmt.Printf("    %-24s %s rows\n", t.Name, rowCount(t))
+	}
+	return sess
 }
 
 func chooseProvider(in *bufio.Scanner) string {
 	fmt.Println("\nLLM provider:")
 	fmt.Println("  1) Anthropic")
 	fmt.Println("  2) OpenAI")
-	fmt.Println("  3) Gemini (coming soon)")
-	for {
-		switch choose(in, "  choose [1]: ", 3, 1) {
-		case 1:
-			return "anthropic"
-		case 2:
-			return "openai"
-		default:
-			fmt.Println("  Gemini is coming soon — pick 1 or 2.")
-		}
-	}
-}
-
-func chooseDialect(in *bufio.Scanner) string {
-	fmt.Println("\nDatabase:")
-	fmt.Println("  1) PostgreSQL (incl. Supabase / Neon)")
-	fmt.Println("  2) MySQL / MariaDB (coming soon)")
-	fmt.Println("  3) MongoDB (coming soon)")
-	for {
-		switch choose(in, "  choose [1]: ", 3, 1) {
-		case 1:
-			return "postgres"
-		default:
-			fmt.Println("  Only PostgreSQL is available in Phase 0 — pick 1.")
-		}
-	}
-}
-
-func buildDSN(dialect string, in *bufio.Scanner) string {
-	// Phase 0 only has postgres; the menu enforces that.
-	_ = dialect
-	fmt.Println("\nConnection method:")
-	fmt.Println("  1) Connection URI (postgresql://user:pass@host:5432/postgres)")
-	fmt.Println("  2) Host / user / password fields")
 	if choose(in, "  choose [1]: ", 2, 1) == 2 {
-		host := promptDefault(in, "  host", "")
-		port := promptDefault(in, "  port", "5432")
-		db := promptDefault(in, "  database", "postgres")
-		user := promptDefault(in, "  user", "querylynx_ro")
-		pass := readSecret("  password: ")
-		return fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=require",
-			url.QueryEscape(user), url.QueryEscape(pass), host, port, db)
+		return "openai"
 	}
-	return prompt(in, "  paste connection URI: ")
+	return "anthropic"
 }
 
 func readAPIKey(provider string, in *bufio.Scanner) string {
@@ -139,7 +124,12 @@ func readAPIKey(provider string, in *bufio.Scanner) string {
 			return v
 		}
 	}
-	return readSecret("  API key: ")
+	for {
+		if key := readSecret(in, "  API key: "); key != "" {
+			return key
+		}
+		fmt.Println("  an API key is required")
+	}
 }
 
 // ----------------------------------------------------------------------------
@@ -241,6 +231,9 @@ func printTable(res connector.Result) {
 	if len(rows) > maxDisplayRows {
 		fmt.Printf(", showing first %d", maxDisplayRows)
 	}
+	if res.Truncated {
+		fmt.Print("; truncated at the executor's row cap, so totals over these rows are incomplete")
+	}
 	fmt.Println(")")
 }
 
@@ -270,7 +263,7 @@ func printSchema(s schema.Schema) {
 		for i, c := range t.Columns {
 			cols[i] = c.Name
 		}
-		fmt.Printf("  %-24s (%d rows): %s\n", t.Name, t.RowCount, strings.Join(cols, ", "))
+		fmt.Printf("  %-24s (%s rows): %s\n", t.Name, rowCount(t), strings.Join(cols, ", "))
 	}
 }
 
@@ -318,20 +311,20 @@ func choose(in *bufio.Scanner, label string, max, def int) int {
 	return n
 }
 
-func readSecret(label string) string {
-	fmt.Print(label)
+func readSecret(in *bufio.Scanner, label string) string {
 	fd := int(os.Stdin.Fd())
-	if term.IsTerminal(fd) {
-		b, err := term.ReadPassword(fd)
-		fmt.Println()
-		if err == nil {
-			return strings.TrimSpace(string(b))
-		}
+	if !term.IsTerminal(fd) {
+		// Piped stdin: read through the shared scanner, which may already
+		// have buffered this line.
+		return prompt(in, label)
 	}
-	// Non-terminal stdin (piped): fall back to a plain line read.
-	r := bufio.NewReader(os.Stdin)
-	line, _ := r.ReadString('\n')
-	return strings.TrimSpace(line)
+	fmt.Print(label)
+	b, err := term.ReadPassword(fd)
+	fmt.Println()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
 }
 
 func cell(v any) string {
@@ -362,9 +355,10 @@ func orDefault(s, fallback string) string {
 	return s
 }
 
-func getenv(k, def string) string {
-	if v := os.Getenv(k); v != "" {
-		return v
+// rowCount renders a table's row count, marking a catalog estimate with "~".
+func rowCount(t schema.Table) string {
+	if t.RowCountEstimated {
+		return fmt.Sprintf("~%d", t.RowCount)
 	}
-	return def
+	return strconv.FormatInt(t.RowCount, 10)
 }

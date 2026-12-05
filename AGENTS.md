@@ -5,23 +5,44 @@
 Read `ROADMAP.md` before planning or implementing work; it owns current status and
 acceptance criteria. Read `README.md` for the existing runnable workflow.
 
-## Durable decisions — 2026-10-29
+## Durable decisions
 
-- Product: reusable database understanding and query execution over MCP, usable
-  from different AI agents. Long-term ambition: any DB through implemented connectors.
-- Near-term default: the host agent generates SQL; QueryLynx supplies schema context,
-  validation, controlled execution, and structured results. This path needs no
-  QueryLynx LLM key. A natural-language `ask` tool is optional, not a prerequisite.
-- Preserve the existing LLM pipeline for optional built-in orchestration and a
-  future standalone CLI. Share database logic across entry points.
+- Product: trustworthy answers from a database over MCP, for the agent the user
+  already runs. Complement general database MCP servers rather than compete on
+  connector breadth: differentiate on controlled execution, catalog semantics,
+  per-step traces, and answer-correctness evaluation. Add connectors one at a time.
+- Distribution: a single local binary installed by brew or curl. The host agent
+  launches `querylynx mcp` over stdio; HTTP `serve` is optional. There is no hosted
+  service, login, or multi-tenancy. In stdio mode stdout carries protocol messages
+  only; logs go to stderr or the trace file.
+- The host thinks, QueryLynx records: the host agent generates SQL with its own
+  model, so this path needs no QueryLynx LLM key. QueryLynx builds the step trace
+  server-side from tool calls (question, chosen tables and reason, each SQL attempt,
+  timings, rows, truncation, error class) and derives confidence from observed
+  signals. The built-in `ask` pipeline is a frozen fallback for the CLI without a
+  host; invest in it only for a demonstrated need. MCP sampling is a watch item.
+- Traces live on the user's machine: daily JSONL, row count plus a small preview
+  (full results opt-in), 30-day retention. Feedback is an event in the same log.
+- Release gate: deterministic tests (correctness, execution controls) run in CI
+  without an LLM; headless host evaluations (Claude Code, Codex) run locally before
+  a release and report pass rates over repeated runs.
 - Keep backend differences in connectors and client differences in integration
   configuration. Prefer standard MCP tools over required client-specific features.
 - Executor enforces execution policy regardless of which model generates a query.
-  Keep credentials in configuration; aim for named connections in query tools.
-- Execution controls cover both query execution and schema discovery. Enforce
-  result limits in code and report truncation; bound discovery statistics and sampling.
+  Credentials stay out of model-visible tool arguments: tools take a connection
+  name from local configuration, which reads secrets from the environment. Use a
+  Git-ignored `.env` for demo credentials and the owner DSN only for setup.
+- Execution controls cover both query execution and schema discovery, from one
+  execution policy. Enforce result limits in code and report truncation; bound
+  discovery statistics and sampling. Set the statement timeout in the database
+  session so a killed client cannot leave a query running.
 - Prove result correctness and execution controls with focused tests alongside
   features. Distinguish implemented code, live validation, and client verification.
+- Use the same fixed fleet fixture in the Neon demo and disposable Postgres CI.
+  Compare generated SQL results with reference answers. Honor ordering and ties
+  where the question requires them, and keep generated SQL in the trace for diagnosis.
+- Read schema meaning (table and column descriptions) live from the database
+  catalog and serve it over MCP; do not hand-maintain a parallel description file.
 - Keep the project focused on useful queries. Add a feature when it resolves a
   demonstrated problem in the active milestone; choose its smallest useful form.
 - Retain the MCP → executor → connector separation. Expand routing, intent

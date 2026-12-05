@@ -10,13 +10,22 @@ import (
 	"querylynx/internal/schema"
 )
 
-// Schema renders tables with row counts, columns (type, nullability, FK target,
-// sample values). Sample values are the highest-signal part: they let the model
-// route and write WHERE clauses against real enum-like values instead of guessing.
+// Schema renders tables with row counts and descriptions, and columns with type,
+// nullability, FK target, sample values, and description. Sample values show
+// which values occur; catalog descriptions say what they mean (units, enum codes)
+// when the names alone cannot.
 func Schema(s schema.Schema) string {
 	var b strings.Builder
 	for _, t := range s.Tables {
-		fmt.Fprintf(&b, "Table %s (%d rows):\n", t.Name, t.RowCount)
+		approx := ""
+		if t.RowCountEstimated {
+			approx = "~"
+		}
+		fmt.Fprintf(&b, "Table %s (%s%d rows):", t.Name, approx, t.RowCount)
+		if d := oneLine(t.Description); d != "" {
+			b.WriteString(" " + d)
+		}
+		b.WriteString("\n")
 		fkByCol := make(map[string]schema.ForeignKey, len(t.ForeignKeys))
 		for _, fk := range t.ForeignKeys {
 			fkByCol[fk.Column] = fk
@@ -32,10 +41,19 @@ func Schema(s schema.Schema) string {
 			if len(c.SampleValues) > 0 {
 				line += " [e.g. " + strings.Join(c.SampleValues, ", ") + "]"
 			}
+			if d := oneLine(c.Description); d != "" {
+				line += " -- " + d
+			}
 			b.WriteString(line + "\n")
 		}
 	}
 	return b.String()
+}
+
+// oneLine collapses whitespace so a multi-line catalog comment cannot break the
+// one-line-per-column layout.
+func oneLine(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // Subset returns a copy of s containing only the named tables (schema order

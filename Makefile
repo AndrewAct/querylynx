@@ -1,20 +1,22 @@
-# QueryLynx — Phase 0 Makefile
+# QueryLynx Makefile
 
-EXECUTOR_ADDR ?= :8081
-EXECUTOR_URL  ?= http://localhost:8081
-
-.PHONY: build run-executor run-agent supabase-setup lint vet fmt tidy
+.PHONY: build binary check supabase-setup lint vet test test-postgres fmt tidy
 
 build:
 	go build ./...
 
-# Terminal 1: start the MCP Executor (owns DB connections + security boundary).
-run-executor:
-	EXECUTOR_ADDR=$(EXECUTOR_ADDR) go run ./cmd/executor
+# The single binary: querylynx mcp | serve | doctor | ask.
+binary:
+	go build -o bin/querylynx ./cmd/querylynx
 
-# Terminal 2: start the agent + interactive CLI (connects to the executor over MCP).
-run-agent:
-	EXECUTOR_URL=$(EXECUTOR_URL) go run ./cmd/agent
+check: build vet test
+
+test:
+	go test ./...
+
+test-postgres:
+	@test -n "$$QUERYLYNX_TEST_DSN" || { echo "Set QUERYLYNX_TEST_DSN to the read-only fleet fixture connection."; exit 1; }
+	go test -count=1 -v -run '^TestPostgres' ./cmd/querylynx ./internal/executor ./internal/connector/postgres
 
 # Apply the Tesla demo schema + seed + read-only role to Supabase/Postgres.
 # Use an owner/superuser connection string (direct port 5432):

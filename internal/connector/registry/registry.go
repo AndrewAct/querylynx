@@ -17,7 +17,7 @@ import (
 func New(ctx context.Context, dialect string, cfg connector.Config) (connector.Connector, error) {
 	switch dialect {
 	case "postgres", "postgresql":
-		return postgres.New(ctx, postgres.Config{DSN: cfg.DSN, RowCap: cfg.RowCap})
+		return postgres.New(ctx, cfg)
 	case "mysql", "mariadb":
 		return nil, fmt.Errorf("connector: dialect %q is coming soon", dialect)
 	case "mongodb":

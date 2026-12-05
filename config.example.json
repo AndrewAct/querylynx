@@ -1,0 +1,8 @@
+{
+  "connections": {
+    "fleet": {
+      "dsn_env": "QUERYLYNX_TEST_DSN",
+      "description": "Synthetic EV fleet: vehicles, charging sessions, trips"
+    }
+  }
+}
