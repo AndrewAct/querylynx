@@ -45,7 +45,8 @@ Usage:
 
 The config file defaults to $QUERYLYNX_CONFIG, else $XDG_CONFIG_HOME/querylynx/config.json,
 else ~/.config/querylynx/config.json. QUERYLYNX_STATEMENT_TIMEOUT and
-QUERYLYNX_DISCOVERY_TIMEOUT override the 30s defaults (Go durations, e.g. 45s).
+QUERYLYNX_DISCOVERY_TIMEOUT override the 30s defaults (Go durations in whole
+milliseconds, at least 1ms, e.g. 45s or 500ms).
 `
 
 func main() {
@@ -194,6 +195,9 @@ func policyFromEnv() (connector.ExecutionPolicy, error) {
 			return p, fmt.Errorf("%s=%q: want a positive duration such as 45s", v.name, raw)
 		}
 		*v.dst = d
+	}
+	if err := p.WithDefaults().Validate(); err != nil {
+		return p, fmt.Errorf("QUERYLYNX_STATEMENT_TIMEOUT / QUERYLYNX_DISCOVERY_TIMEOUT: %w", err)
 	}
 	return p, nil
 }

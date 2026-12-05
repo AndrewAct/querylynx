@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"querylynx/internal/schema"
@@ -57,6 +58,34 @@ func (p ExecutionPolicy) WithDefaults() ExecutionPolicy {
 		p.RowCap = DefaultRowCap
 	}
 	return p
+}
+
+// maxSessionTimeout is the largest timeout PostgreSQL accepts: its timeout
+// settings are int milliseconds.
+const maxSessionTimeout = math.MaxInt32 * time.Millisecond
+
+// Validate reports a timeout the database cannot apply exactly. Session
+// timeouts are whole milliseconds and 0 means "no timeout", so a positive
+// value under 1ms would silently disable the limit and 1.5ms would become 1ms.
+// Call it after WithDefaults.
+func (p ExecutionPolicy) Validate() error {
+	for _, t := range []struct {
+		name  string
+		value time.Duration
+	}{
+		{"statement timeout", p.StatementTimeout},
+		{"discovery timeout", p.DiscoveryTimeout},
+	} {
+		switch {
+		case t.value < time.Millisecond:
+			return fmt.Errorf("%s %v: want at least 1ms", t.name, t.value)
+		case t.value%time.Millisecond != 0:
+			return fmt.Errorf("%s %v: want a whole number of milliseconds", t.name, t.value)
+		case t.value > maxSessionTimeout:
+			return fmt.Errorf("%s %v: want at most %v", t.name, t.value, maxSessionTimeout)
+		}
+	}
+	return nil
 }
 
 // ErrorCode classifies a failed query for the caller deciding what to do next.

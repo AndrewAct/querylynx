@@ -1,6 +1,6 @@
 # QueryLynx Roadmap
 
-Updated: 2026-12-04. This file owns milestone status and next steps.
+Updated: 2026-12-05. This file owns milestone status and next steps.
 
 ## Direction
 
@@ -37,8 +37,7 @@ These runs used fixed SQL. The pipeline unit test uses scripted model responses.
 
 Later on 2026-12-04, the fixture gained catalog comments, `vehicles.status`, and
 `trips.energy_used`, plus two questions that need those comments. All ten subtests
-passed against a fresh local PostgreSQL 17 database. The Neon demo still has the
-earlier fixture, so its `make test-postgres` run fails until the demo is reloaded.
+passed against a fresh local PostgreSQL 17 database.
 
 Also on 2026-12-04, one `connector.ExecutionPolicy` replaced the hard-coded limits
 (statement and discovery timeouts default to 30s, set in the database session).
@@ -69,6 +68,25 @@ role and for a superuser, and failed clearly for an unset variable and an
 unreachable host. The Toolbox comparison rerun through `querylynx serve` gave the
 same results.
 
+On 2026-12-05, a review of the 12 commits of 2026-12-04 found three defects on the
+path to a real host, now fixed. A DSN parse error could carry a `?password=` value
+into the MCP tool result (pgx redacts only a URI's user-info password); every
+password the DSN carries is now removed from open errors in `registry.New`, and a
+stdio test checks the whole stdout transcript and stderr for three fake passwords.
+A positive timeout under 1ms became 0 ms, which Postgres reads as "no timeout";
+timeouts must now be whole milliseconds from 1ms to the Postgres maximum. The
+README host registration expanded `QUERYLYNX_TEST_DSN` from a shell that never
+loaded `.env`; it now loads `.env` and stops on an empty value.
+
+Also on 2026-12-05, the Neon demo was reloaded with the current fixture in one
+transaction (drop the three tables, load the fixture); the fixture now creates
+the reader role only if missing, so its password and `.env` stayed valid. Before
+the reload, the Neon rows matched the earlier fixture row for row (compared in
+UTC). `make check` passed, and `make test-postgres` passed all 24 subtests both
+against a fresh local PostgreSQL 17.2 cluster and against Neon (PostgreSQL 17.12).
+`doctor` on Neon reported a read-only role and catalog descriptions for 3 of 3
+tables and 9 of 14 columns.
+
 ## Phase 0 — Finish the Postgres slice (now)
 
 - [x] Add a fixed, disposable fleet fixture with reference SQL and expected
@@ -78,10 +96,16 @@ same results.
 - [x] Run the original five reference queries against the Neon demo over HTTP MCP.
 - [x] Return table and column catalog comments from schema discovery. Add two
       questions that need them: a status code and a unit (Wh) the names cannot convey.
-- [ ] Reload the Neon demo with the current fixture and rerun the HTTP MCP test.
-- [ ] Ask the seven questions through the existing CLI with a real LLM. Compare
-      returned values with the reference answers and record the model, generated
-      SQL, attempts, and results. Allow equivalent SQL that returns the expected data.
+- [x] Reload the Neon demo with the current fixture and rerun the HTTP MCP test.
+- [ ] Smoke-test Claude Code and Codex on the two catalog-dependent questions
+      (maintenance status, trip energy in kWh) against the Neon demo with the
+      current tools. Record client versions, tool-call order, whether the comments
+      were read, generated SQL, and answers. This replaces a real-model run of the
+      frozen `ask` pipeline; its findings shape the Phase 1 tool redesign.
+- [x] Scoring rule: answers are scored against the question's stated scope. For
+      the energy question (vehicles that took a trip), an extra `FLEET-04` row
+      fails, whether 0 or NULL, and is classified as a scope error, apart from a
+      value error such as a missed Wh-to-kWh conversion.
 - [x] Replace hard-coded timeouts with one execution policy: configurable, ~30s
       default, set in the database session, with a structured timeout error.
       Verify that cancellation stops the backend query (`pg_stat_activity`).
@@ -99,8 +123,8 @@ same results.
 **Done when:** another developer can reproduce the run; reference results match;
 execution-control checks pass. SQL execution success alone is not correctness.
 
-**Next action:** Andrew reloads the Neon demo; then the CLI answer comparison
-(`querylynx ask`). Phase 1 continues in parallel with the tool redesign and traces.
+**Next action:** the two-question host smoke test against the Neon demo. Then the
+trace ID contract (Phase 1) before JSONL.
 
 ## Phase 1 — Local binary in two agents
 
@@ -115,7 +139,12 @@ execution-control checks pass. SQL execution success alone is not correctness.
 - [x] Add `querylynx doctor`: report the connection, and warn when the role can write.
 - [ ] Redesign tools so the trace builds itself: a required `question` on the
       query tool, `describe_tables(tables, reason)`, and a `trace_id` plus result
-      metadata (elapsed, rows, truncated, error class) in every result.
+      metadata (elapsed, rows, truncated, error class) in every result. Define first
+      how one question keeps one ID: the server mints it on the first call that
+      carries a question, later calls pass it back, and a call without one is
+      recorded as orphaned rather than dropped. Acceptance: the same question asked
+      twice concurrently, one with a failed SQL attempt and a retry, yields two
+      complete traces.
 - [ ] Write traces as daily JSONL with row counts and a preview, 30-day retention,
       and safe concurrent appends; add `querylynx trace` to list and replay them.
 - [ ] Verify the workflow in Claude Code and Codex: discovery, generation, results,
@@ -147,6 +176,11 @@ the Phase 1 workflow and result checks, adapting for dialect differences.
 backend-specific behavior stays in the connector.
 
 ## Backlog (low priority)
+
+- Sparse-column sampling: `IS NOT NULL` before `LIMIT` can scan a whole table for a
+  mostly-NULL column without a suitable index; bound candidate rows first.
+- `doctor` misses column-level INSERT/UPDATE grants; check them and state the
+  scope of the write check in its output.
 
 - `querylynx stats` (P50/P95 from local traces) and optional OTLP export.
 - Static HTML report for one trace; MCP progress notifications for long queries.
@@ -186,3 +220,8 @@ and stale phase plans from code comments when touching those modules.
   and prompt maintenance. `ask` stays as a frozen fallback.
 - 2026-12-04: Ship a local binary launched over stdio instead of hosting a service:
   no login or tenancy, and data and traces stay on the user's machine.
+- 2026-12-05: Score answers strictly against the question's scope: a row the
+  question excludes fails even when its value is harmless (`FLEET-04: 0`). A wrong
+  answer accepted as right costs more than a right one rejected; prefer no data to
+  wrong data. Failures are classified (scope, value, table choice, summary) so a
+  trace can explain them.

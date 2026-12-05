@@ -80,6 +80,66 @@ func TestMCPStdoutCarriesOnlyProtocol(t *testing.T) {
 	}
 }
 
+// TestMCPConnectionErrorsHideThePassword opens connections whose strings carry
+// fake passwords and fail in different places: pgx's parse error redacts only
+// a URI's user-info password, so one in the query string or a key=value DSN
+// could reach the model through the tool result. The whole stdout transcript
+// and stderr must be free of every password, decoded or percent-encoded.
+func TestMCPConnectionErrorsHideThePassword(t *testing.T) {
+	cases := []struct {
+		name    string
+		dsn     string
+		secrets []string
+	}{
+		{
+			name:    "query_password",
+			dsn:     "postgres://reader@127.0.0.1:1/fleet?password=QueryParam%21Secret&sslmode=bogus",
+			secrets: []string{"QueryParam!Secret", "QueryParam%21Secret"},
+		},
+		{
+			name:    "keyvalue_password",
+			dsn:     "host=127.0.0.1 port=1 user=reader password='KeyValue Secret' sslmode=bogus",
+			secrets: []string{"KeyValue Secret"},
+		},
+		{
+			name:    "userinfo_password",
+			dsn:     "postgres://reader:UserInfo%2FSecret@127.0.0.1:1/fleet?connect_timeout=1",
+			secrets: []string{"UserInfo/Secret", "UserInfo%2FSecret"},
+		},
+	}
+
+	connections := map[string]any{}
+	for _, c := range cases {
+		envName := "QUERYLYNX_FAKE_DSN_" + strings.ToUpper(c.name)
+		t.Setenv(envName, c.dsn)
+		connections[c.name] = map[string]any{"dsn_env": envName}
+	}
+	configJSON, err := json.Marshal(map[string]any{"connections": connections})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := startMCP(t, string(configJSON))
+
+	for _, c := range cases {
+		res := s.toolCall(t, "introspect", map[string]any{"connection": c.name})
+		if !res.IsError || !strings.Contains(res.text(), "connection") {
+			t.Errorf("%s: isError=%v text=%q, want a connection error", c.name, res.IsError, res.text())
+		}
+	}
+	stderr := s.stop(t)
+
+	for _, c := range cases {
+		for _, secret := range c.secrets {
+			if strings.Contains(s.stdout.String(), secret) {
+				t.Errorf("%s: MCP stdout contains the password %q:\n%s", c.name, secret, s.stdout)
+			}
+			if strings.Contains(stderr, secret) {
+				t.Errorf("%s: stderr contains the password %q:\n%s", c.name, secret, stderr)
+			}
+		}
+	}
+}
+
 // TestPostgresMCPStdio runs the fixture through the real stdio transport: schema
 // discovery, a reference query, and a timeout reported as a classified error.
 func TestPostgresMCPStdio(t *testing.T) {
@@ -129,6 +189,7 @@ type stdioSession struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	lines  *bufio.Scanner
+	stdout *strings.Builder // every protocol line read so far
 	stderr *strings.Builder
 	nextID int
 }
@@ -174,7 +235,13 @@ func startMCP(t *testing.T, configJSON string) *stdioSession {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &stdioSession{cmd: cmd, stdin: stdin, lines: bufio.NewScanner(stdout), stderr: &strings.Builder{}}
+	s := &stdioSession{
+		cmd:    cmd,
+		stdin:  stdin,
+		lines:  bufio.NewScanner(stdout),
+		stdout: &strings.Builder{},
+		stderr: &strings.Builder{},
+	}
 	s.lines.Buffer(make([]byte, 0, 64*1024), 16<<20)
 	cmd.Stderr = s.stderr
 	if err := cmd.Start(); err != nil {
@@ -240,6 +307,8 @@ func (s *stdioSession) readLine(t *testing.T) (rpcResponse, bool) {
 	if err := json.Unmarshal(s.lines.Bytes(), &resp); err != nil || resp.JSONRPC != "2.0" {
 		t.Fatalf("stdout carried a non-protocol line: %q", s.lines.Text())
 	}
+	s.stdout.Write(s.lines.Bytes())
+	s.stdout.WriteByte('\n')
 	return resp, true
 }
 

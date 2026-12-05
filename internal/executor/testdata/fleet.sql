@@ -60,7 +60,15 @@ insert into public.trips (id, vehicle_id, started_at, distance_km, energy_used) 
     (5, 3, '2026-01-16 12:00:00+00', 25, 3750),
     (6, 3, '2026-01-17 12:00:00+00', 35, 5250);
 
-create role querylynx_test_ro login;
+-- Create the reader only once: a reload keeps the existing role and its password,
+-- so the reader's connection string stays valid.
+do $$
+begin
+    if not exists (select from pg_roles where rolname = 'querylynx_test_ro') then
+        create role querylynx_test_ro login;
+    end if;
+end
+$$;
 grant usage on schema public to querylynx_test_ro;
 grant select on public.vehicles, public.charging_sessions, public.trips to querylynx_test_ro;
 

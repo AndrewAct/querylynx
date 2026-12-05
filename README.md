@@ -31,7 +31,21 @@ Set `QUERYLYNX_SEED_DSN` in `.env` to the owner URI in single quotes, keeping th
 )
 ```
 
-The [fixture](internal/executor/testdata/fleet.sql) creates three tables and the read-only role `querylynx_test_ro`. Load it into an empty demo database where that role has yet to be created. Its table and column comments define units and status codes; schema discovery returns them as descriptions.
+The [fixture](internal/executor/testdata/fleet.sql) creates three tables and, if it does not exist yet, the read-only role `querylynx_test_ro`. Load it into an empty demo database. Its table and column comments define units and status codes; schema discovery returns them as descriptions.
+
+To reload a demo database after the fixture changes, drop its three tables and load the fixture in one transaction, so a failure leaves the old tables in place. The reader role and its password are kept, so `QUERYLYNX_TEST_DSN` stays valid:
+
+```bash
+(
+  . ./.env
+  { echo 'begin;'
+    echo 'drop table public.trips, public.charging_sessions, public.vehicles;'
+    cat internal/executor/testdata/fleet.sql
+  } | psql "$QUERYLYNX_SEED_DSN" -X -v ON_ERROR_STOP=1
+)
+```
+
+psql warns that a transaction is already in progress; the fixture's own `commit` ends it.
 
 For Neon, initialize the role with a temporary password through `psql`:
 
@@ -67,7 +81,7 @@ The tests run `querylynx mcp` over stdio and the executor over HTTP, discover th
 | What was the average trip distance per model? | Model 3: 45 km, Model Y: 30 km |
 | Which vehicle took the most trips? | `FLEET-01`, 3 trips |
 | Which vehicle is in maintenance? | `FLEET-03` (status code 2, defined by a column comment) |
-| How much battery energy did each vehicle use on trips? | `FLEET-01`: 13.5 kWh, `FLEET-02`: 14.4 kWh, `FLEET-03`: 9 kWh (stored in Wh) |
+| How much battery energy did each vehicle that took a trip use? | `FLEET-01`: 13.5 kWh, `FLEET-02`: 14.4 kWh, `FLEET-03`: 9 kWh (stored in Wh) |
 
 ### 3. Check the connection
 
@@ -100,16 +114,24 @@ The [original larger fleet dataset](deploy/supabase/setup.sql) is still availabl
 
 ## Use it from your agent
 
-A host agent launches `querylynx mcp` and writes the SQL with its own model, so this path needs no QueryLynx LLM key. These commands register the binary built above; replace the path with your own. Each host stores the `--env` value in its local configuration. This setup has not yet been verified end to end in either host.
+A host agent launches `querylynx mcp` and writes the SQL with its own model, so this path needs no QueryLynx LLM key. These commands register the binary built above from the repository root; replace the path with your own. Each host stores the `--env` value, password included, in its local configuration. The commands load `.env` themselves and stop if `QUERYLYNX_TEST_DSN` is empty, so the host never registers a blank connection string. This setup has not yet been verified end to end in either host.
 
 ```bash
 # Claude Code
-claude mcp add querylynx -e QUERYLYNX_TEST_DSN="$QUERYLYNX_TEST_DSN" -- \
-  "$PWD/bin/querylynx" mcp --config "$PWD/config.example.json"
+(
+  . ./.env
+  : "${QUERYLYNX_TEST_DSN:?set QUERYLYNX_TEST_DSN in .env first}"
+  claude mcp add querylynx -e QUERYLYNX_TEST_DSN="$QUERYLYNX_TEST_DSN" -- \
+    "$PWD/bin/querylynx" mcp --config "$PWD/config.example.json"
+)
 
 # Codex
-codex mcp add querylynx --env QUERYLYNX_TEST_DSN="$QUERYLYNX_TEST_DSN" -- \
-  "$PWD/bin/querylynx" mcp --config "$PWD/config.example.json"
+(
+  . ./.env
+  : "${QUERYLYNX_TEST_DSN:?set QUERYLYNX_TEST_DSN in .env first}"
+  codex mcp add querylynx --env QUERYLYNX_TEST_DSN="$QUERYLYNX_TEST_DSN" -- \
+    "$PWD/bin/querylynx" mcp --config "$PWD/config.example.json"
+)
 ```
 
 For your own databases, write `~/.config/querylynx/config.json` (the default location):

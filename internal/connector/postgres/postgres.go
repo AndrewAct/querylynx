@@ -56,6 +56,10 @@ func New(ctx context.Context, cfg connector.Config) (*Connector, error) {
 	if cfg.DSN == "" {
 		return nil, fmt.Errorf("postgres: DSN is required")
 	}
+	policy := cfg.Policy.WithDefaults()
+	if err := policy.Validate(); err != nil {
+		return nil, fmt.Errorf("postgres: %w", err)
+	}
 	pool, err := pgxpool.New(ctx, cfg.DSN)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: open pool: %w", err)
@@ -73,7 +77,7 @@ func New(ctx context.Context, cfg connector.Config) (*Connector, error) {
 	return &Connector{
 		pool:          pool,
 		guard:         safety.New(),
-		policy:        cfg.Policy.WithDefaults(),
+		policy:        policy,
 		serverVersion: num,
 		scanRows:      discoveryScanRows,
 	}, nil

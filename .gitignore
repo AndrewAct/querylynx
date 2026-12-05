@@ -64,3 +64,6 @@ credentials.json
 *.log
 tmp/
 .tmp/
+
+# ---- Personal notes (never committed) ----
+BLOG_IDEAS.md
