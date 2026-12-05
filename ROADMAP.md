@@ -87,6 +87,32 @@ against a fresh local PostgreSQL 17.2 cluster and against Neon (PostgreSQL 17.12
 `doctor` on Neon reported a read-only role and catalog descriptions for 3 of 3
 tables and 9 of 14 columns.
 
+First host smoke test, 2026-12-05, against Neon from an empty folder: all four
+answers (two questions, two hosts) passed through QueryLynx under strict scoring.
+Both hosts called `introspect` before `validate_and_execute`, queried
+`status = 2`, and divided `energy_used` by 1000; neither listed `FLEET-04`.
+Claude Code 2.1.337 (claude-opus-5-5, auto mode) cited the column description and
+said why `FLEET-04` was left out; both questions ran in one session, so the
+second reused the first's schema. Codex 0.174.0 (gpt-6.2-sol, max effort) ran each
+question in a new session, approved call by call; its energy query read
+`FROM trips LEFT JOIN vehicles`, so vehicles without trips cannot appear. Its
+wall times (introspect 13-17s) include waiting for approval, so execution time
+has to come from the server's trace.
+
+Two earlier Codex runs did not count, because QueryLynx was not loaded. The
+walkthrough's registration had never run: `$REPO` was unset in a new terminal,
+`.env` failed to load, and the empty-DSN guard stopped the command with a message
+that blamed `.env`. The command now checks `$REPO` first. Without QueryLynx, Codex
+first drove Chrome into the signed-in Neon Console with its Computer Use plugin
+and ran three SELECTs in the SQL editor, outside the read-only role. With Chrome
+refused, it read the fixture and README from the repository, outside its folder,
+without asking, and answered from the seed data. In a trial in the repository,
+where Claude Code had no QueryLynx registration, it read the fixture and tried
+`psql` with the `.env` connection string. The walkthrough now gates each question
+on `/mcp`, has the tester refuse other routes, and discards runs that read the
+repository. A connection configured with a password-free `dsn` plus a pgpass file
+passed `doctor` on Neon, so a host registration need not hold the password.
+
 ## Phase 0 — Finish the Postgres slice (now)
 
 - [x] Add a fixed, disposable fleet fixture with reference SQL and expected
@@ -97,11 +123,12 @@ tables and 9 of 14 columns.
 - [x] Return table and column catalog comments from schema discovery. Add two
       questions that need them: a status code and a unit (Wh) the names cannot convey.
 - [x] Reload the Neon demo with the current fixture and rerun the HTTP MCP test.
-- [ ] Smoke-test Claude Code and Codex on the two catalog-dependent questions
+- [x] Smoke-test Claude Code and Codex on the two catalog-dependent questions
       (maintenance status, trip energy in kWh) against the Neon demo with the
       current tools. Record client versions, tool-call order, whether the comments
-      were read, generated SQL, and answers. This replaces a real-model run of the
-      frozen `ask` pipeline; its findings shape the Phase 1 tool redesign.
+      were read, generated SQL, and answers, following the
+      [host walkthrough](docs/host-walkthrough.md). This replaces a real-model run
+      of the frozen `ask` pipeline; its findings shape the Phase 1 tool redesign.
 - [x] Scoring rule: answers are scored against the question's stated scope. For
       the energy question (vehicles that took a trip), an extra `FLEET-04` row
       fails, whether 0 or NULL, and is classified as a scope error, apart from a
@@ -123,8 +150,9 @@ tables and 9 of 14 columns.
 **Done when:** another developer can reproduce the run; reference results match;
 execution-control checks pass. SQL execution success alone is not correctness.
 
-**Next action:** the two-question host smoke test against the Neon demo. Then the
-trace ID contract (Phase 1) before JSONL.
+**Next action:** decide how a host registration gets the password without storing
+it (the user fills in the password and saves; nothing else). Then the trace ID
+contract (Phase 1) before JSONL.
 
 ## Phase 1 — Local binary in two agents
 

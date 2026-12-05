@@ -114,7 +114,7 @@ The [original larger fleet dataset](deploy/supabase/setup.sql) is still availabl
 
 ## Use it from your agent
 
-A host agent launches `querylynx mcp` and writes the SQL with its own model, so this path needs no QueryLynx LLM key. These commands register the binary built above from the repository root; replace the path with your own. Each host stores the `--env` value, password included, in its local configuration. The commands load `.env` themselves and stop if `QUERYLYNX_TEST_DSN` is empty, so the host never registers a blank connection string. This setup has not yet been verified end to end in either host.
+A host agent launches `querylynx mcp` and writes the SQL with its own model, so this path needs no QueryLynx LLM key. These commands register the binary built above from the repository root; replace the path with your own. Each host stores the `--env` value, password included, in its local configuration, and `claude mcp get` prints it. The commands load `.env` themselves and stop if `QUERYLYNX_TEST_DSN` is empty, so the host never registers a blank connection string. To check a host step by step on two questions that need the catalog, follow the [host walkthrough](docs/host-walkthrough.md).
 
 ```bash
 # Claude Code
