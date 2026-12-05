@@ -79,13 +79,14 @@ dropped: identical FETCH text let pgx reuse a stale result description, and
       timeout; each count and sample reads at most 10,000 rows, and larger tables
       report the catalog estimate (rendered as `~N rows`).
 - [x] Define CI steps for build, vet, unit tests, and Postgres integration checks.
-- [ ] Verify the workflow on GitHub and fix any failures exposed by it.
+- [x] Verify the workflow on GitHub: on 2026-12-04, PR #4 (run 47461273716) passed
+      in 58s on a fresh PostgreSQL 17 service, including the execution-control,
+      row-cap, cancellation, killed-client, read-only, and bounded-discovery tests.
 
 **Done when:** another developer can reproduce the run; reference results match;
 execution-control checks pass. SQL execution success alone is not correctness.
 
-**Next action:** Andrew reloads the Neon demo and confirms GitHub CI on the
-pushed branch; then the CLI answer comparison. Phase 1 continues in parallel with
+**Next action:** Andrew reloads the Neon demo; then the CLI answer comparison. Phase 1 continues in parallel with
 the single binary and stdio `mcp` subcommand.
 
 ## Phase 1 — Local binary in two agents
