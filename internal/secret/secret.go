@@ -1,6 +1,7 @@
-// Package secret keeps connection passwords in the operating system's credential
-// store, so neither the QueryLynx config file nor a host agent's configuration
-// holds them. Each password is stored under the connection's name.
+// Package secret keeps connection passwords apart from the QueryLynx config
+// file and from every host agent's configuration: in the operating system's
+// keychain, or in an owner-only password file where there is none. Each
+// password is stored under the connection's name.
 package secret
 
 import "errors"
@@ -11,9 +12,9 @@ const Service = "querylynx"
 // ErrNotFound means the store holds no password for the connection.
 var ErrNotFound = errors.New("no password stored")
 
-// ErrUnsupported means this platform has no credential store QueryLynx can use;
-// use dsn_env or ~/.pgpass instead.
-var ErrUnsupported = errors.New("no supported credential store on this platform")
+// ErrUnsupported means this platform has no keychain QueryLynx can use; keep
+// the password in the password file (File) instead.
+var ErrUnsupported = errors.New("no keychain QueryLynx can use on this system")
 
 // Store reads and writes connection passwords by connection name.
 type Store interface {

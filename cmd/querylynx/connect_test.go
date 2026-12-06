@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,22 +20,66 @@ func scriptedPrompter(lines ...string) (*prompter, *strings.Builder) {
 	return &prompter{in: bufio.NewReader(strings.NewReader(strings.Join(lines, "\n") + "\n")), out: out}, out
 }
 
+// memoryStores stands in for the keychain and the password file, so a test
+// never touches the user's real stores. connect saves new passwords to saveTo.
+func memoryStores(saveTo string) (passwordStores, map[string]secret.Memory) {
+	stores := map[string]secret.Memory{
+		config.PasswordFromKeychain: {},
+		config.PasswordFromFile:     {},
+	}
+	open := func(from string) (secret.Store, error) {
+		store, ok := stores[from]
+		if !ok {
+			return nil, fmt.Errorf("no store %q", from)
+		}
+		return store, nil
+	}
+	return passwordStores{saveTo: saveTo, open: open}, stores
+}
+
+// TestChoosePasswordStore: the keychain is the default where this build has
+// one; the password file is used without asking only where it has none.
+func TestChoosePasswordStore(t *testing.T) {
+	defaultStore := config.PasswordFromFile
+	if secret.KeychainSupported {
+		defaultStore = config.PasswordFromKeychain
+	}
+	if got, err := choosePasswordStore(""); err != nil || got != defaultStore {
+		t.Errorf(`"": got %q, %v; want %q`, got, err, defaultStore)
+	}
+	if got, err := choosePasswordStore("file"); err != nil || got != config.PasswordFromFile {
+		t.Errorf(`"file": got %q, %v`, got, err)
+	}
+	_, err := choosePasswordStore("keychain")
+	if secret.KeychainSupported && err != nil {
+		t.Errorf(`"keychain": %v`, err)
+	}
+	if !secret.KeychainSupported && !errors.Is(err, secret.ErrUnsupported) {
+		t.Errorf(`"keychain" without a keychain: got %v, want ErrUnsupported`, err)
+	}
+	if _, err := choosePasswordStore("vault"); err == nil {
+		t.Error(`"vault": want an error`)
+	}
+}
+
 // TestConnectSavesNothingWhenTheCheckFails: an unreachable database leaves no
 // config file and no stored password.
 func TestConnectSavesNothingWhenTheCheckFails(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
-	store := secret.Memory{}
+	stores, saved := memoryStores(config.PasswordFromFile)
 	p, out := scriptedPrompter("postgresql://reader:Secret1@127.0.0.1:1/app?connect_timeout=2", "Test app")
 
-	err := connect(context.Background(), p, path, "app", store)
+	err := connect(context.Background(), p, path, "app", stores)
 	if err == nil || !strings.Contains(err.Error(), "nothing was saved") {
 		t.Fatalf("got %v, want a failed check", err)
 	}
 	if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
 		t.Errorf("config file written despite the failed check")
 	}
-	if len(store) != 0 {
-		t.Errorf("password stored despite the failed check: %v", store)
+	for from, store := range saved {
+		if len(store) != 0 {
+			t.Errorf("password stored in %s despite the failed check: %v", from, store)
+		}
 	}
 	if strings.Contains(out.String(), "Secret1") {
 		t.Errorf("output shows the password:\n%s", out)
@@ -42,32 +88,49 @@ func TestConnectSavesNothingWhenTheCheckFails(t *testing.T) {
 
 func TestConnectRejectsANonURL(t *testing.T) {
 	p, _ := scriptedPrompter("host=db user=reader password=x")
-	err := connect(context.Background(), p, filepath.Join(t.TempDir(), "config.json"), "app", secret.Memory{})
+	stores, _ := memoryStores(config.PasswordFromKeychain)
+	err := connect(context.Background(), p, filepath.Join(t.TempDir(), "config.json"), "app", stores)
 	if err == nil || !strings.Contains(err.Error(), "want a connection URL") {
 		t.Fatalf("got %v", err)
 	}
 }
 
+// TestDisconnectRemovesTheConnectionAndPassword: disconnect deletes the
+// password from the store the connection names and leaves every other
+// connection and password alone.
 func TestDisconnectRemovesTheConnectionAndPassword(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	cfg := config.Config{Path: path, Connections: map[string]config.Connection{
 		"app":   {DSN: "postgresql://reader@db/app", PasswordFrom: config.PasswordFromKeychain},
+		"shop":  {DSN: "postgresql://reader@db/shop", PasswordFrom: config.PasswordFromFile},
 		"other": {DSN: "postgresql://reader@db/other", PasswordFrom: config.PasswordFromKeychain},
 	}}
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
 	}
-	store := secret.Memory{"app": "pw-app", "other": "pw-other"}
+	stores, saved := memoryStores(config.PasswordFromKeychain)
+	keychain, file := saved[config.PasswordFromKeychain], saved[config.PasswordFromFile]
+	keychain["app"], keychain["other"], file["shop"] = "pw-app", "pw-other", "pw-shop"
 
-	if err := disconnect(&strings.Builder{}, path, "app", store); err != nil {
+	out := &strings.Builder{}
+	if err := disconnect(out, path, "app", stores.open); err != nil {
+		t.Fatal(err)
+	}
+	if err := disconnect(out, path, "shop", stores.open); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := config.Load(path)
-	if err != nil || len(loaded.Connections) != 1 || store["other"] != "pw-other" || len(store) != 1 {
-		t.Fatalf("after disconnect: config %v (%v), store %v", loaded.Connections, err, store)
+	if err != nil || len(loaded.Connections) != 1 {
+		t.Fatalf("after disconnect: config %v (%v), want only other", loaded.Connections, err)
 	}
-	if err := disconnect(&strings.Builder{}, path, "app", store); err == nil {
+	if len(keychain) != 1 || keychain["other"] != "pw-other" || len(file) != 0 {
+		t.Fatalf("after disconnect: keychain %v, file %v; want only other's password", keychain, file)
+	}
+	if err := disconnect(out, path, "app", stores.open); err == nil {
 		t.Fatal("disconnecting twice should report the missing connection")
+	}
+	if strings.Contains(out.String(), "pw-") {
+		t.Fatalf("output shows a password:\n%s", out)
 	}
 }
 

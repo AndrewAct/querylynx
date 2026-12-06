@@ -8,6 +8,10 @@ import (
 	"github.com/keybase/go-keychain"
 )
 
+// KeychainSupported reports whether this build can keep passwords in the OS
+// keychain: true for macOS builds with cgo.
+const KeychainSupported = true
+
 // Keychain returns the macOS login keychain. Items are written through the
 // native Security framework, so the keychain trusts only the querylynx binary
 // that stored them: another program, including the `security` command, gets a
@@ -23,7 +27,7 @@ func (macKeychain) Get(connection string) (string, error) {
 		return "", fmt.Errorf("read the keychain: %w", err)
 	}
 	if password == nil {
-		return "", ErrNotFound
+		return "", fmt.Errorf("%w in the keychain", ErrNotFound)
 	}
 	return string(password), nil
 }
@@ -45,7 +49,7 @@ func (macKeychain) Set(connection, password string) error {
 func (macKeychain) Delete(connection string) error {
 	err := keychain.DeleteGenericPasswordItem(Service, connection)
 	if err == keychain.ErrorItemNotFound {
-		return ErrNotFound
+		return fmt.Errorf("%w in the keychain", ErrNotFound)
 	}
 	if err != nil {
 		return fmt.Errorf("delete from the keychain: %w", err)

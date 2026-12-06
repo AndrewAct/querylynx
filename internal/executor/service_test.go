@@ -77,6 +77,12 @@ func TestServiceAddsTheKeychainPassword(t *testing.T) {
 		t.Fatalf("missing password: %v", err)
 	}
 
+	noKeychain := NewService(connector.ExecutionPolicy{}, cfg).WithSecrets(unsupportedStore{})
+	noKeychain.open = open
+	if _, err := noKeychain.Introspect(context.Background(), "fleet"); err == nil || !strings.Contains(err.Error(), "run `querylynx connect fleet`") {
+		t.Fatalf("no keychain on this system: %v", err)
+	}
+
 	stored := NewService(connector.ExecutionPolicy{}, cfg).WithSecrets(secret.Memory{"fleet": "Se/cret"})
 	stored.open = open
 	if _, err := stored.Introspect(context.Background(), "fleet"); err != nil {
@@ -86,3 +92,45 @@ func TestServiceAddsTheKeychainPassword(t *testing.T) {
 		t.Fatalf("opened %q, want %q", opened, want)
 	}
 }
+
+// TestServiceReadsThePasswordFile: with the default stores, a password_from
+// "file" connection opens with the password from the user's password file,
+// and a password file without it says how to store one.
+func TestServiceReadsThePasswordFile(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	secretsPath, err := config.SecretsPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := secret.File(secretsPath).Set("shop", "Sh0p/pw"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{Connections: map[string]config.Connection{
+		"fleet": {DSN: "postgresql://reader@db.local/fleet", PasswordFrom: config.PasswordFromFile},
+		"shop":  {DSN: "postgresql://reader@db.local/shop", PasswordFrom: config.PasswordFromFile},
+	}}
+	var opened string
+	s := NewService(connector.ExecutionPolicy{}, cfg)
+	s.open = func(_ context.Context, _ string, c connector.Config) (connector.Connector, error) {
+		opened = c.DSN
+		return fakeConnector{}, nil
+	}
+
+	if _, err := s.Introspect(context.Background(), "shop"); err != nil {
+		t.Fatal(err)
+	}
+	if want := "postgresql://reader:Sh0p%2Fpw@db.local/shop"; opened != want {
+		t.Fatalf("opened %q, want %q", opened, want)
+	}
+	_, err = s.Introspect(context.Background(), "fleet")
+	if err == nil || !strings.Contains(err.Error(), secretsPath) || !strings.Contains(err.Error(), "run `querylynx connect fleet`") {
+		t.Fatalf("missing password: got %v, want one naming %s and how to store it", err, secretsPath)
+	}
+}
+
+// unsupportedStore stands in for the keychain on a system without one.
+type unsupportedStore struct{}
+
+func (unsupportedStore) Get(string) (string, error) { return "", secret.ErrUnsupported }
+func (unsupportedStore) Set(string, string) error   { return secret.ErrUnsupported }
+func (unsupportedStore) Delete(string) error        { return secret.ErrUnsupported }

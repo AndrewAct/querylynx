@@ -57,7 +57,8 @@ func TestPasswordFromValidation(t *testing.T) {
 		want string // empty: valid
 	}{
 		{Connection{DSN: "postgres://reader@h/db", PasswordFrom: "keychain"}, ""},
-		{Connection{DSN: "postgres://reader@h/db", PasswordFrom: "vault"}, `the only supported value is "keychain"`},
+		{Connection{DSN: "postgres://reader@h/db", PasswordFrom: "file"}, ""},
+		{Connection{DSN: "postgres://reader@h/db", PasswordFrom: "vault"}, `want "keychain" or "file"`},
 		{Connection{DSNEnv: "DB_DSN", PasswordFrom: "keychain"}, "dsn_env already holds the whole connection string"},
 		{Connection{DSN: "postgres://reader:pw@h/db"}, "run `querylynx connect app`"},
 	}
@@ -91,5 +92,26 @@ func TestSaveWritesAPrivateFileThatLoads(t *testing.T) {
 	}
 	if bad := (Config{Path: path, Connections: map[string]Connection{"x": {DSN: "postgres://u:pw@h/db"}}}).Save(); bad == nil {
 		t.Fatal("Save must refuse a connection string with a password")
+	}
+}
+
+// TestSecretsPathStaysInTheUserFolder: a config file named by QUERYLYNX_CONFIG,
+// perhaps inside a project, never draws the password file in after it.
+func TestSecretsPathStaysInTheUserFolder(t *testing.T) {
+	userFolder := t.TempDir()
+	projectConfig := filepath.Join(t.TempDir(), "project", "config.json")
+	t.Setenv("XDG_CONFIG_HOME", userFolder)
+	t.Setenv(EnvPath, projectConfig)
+
+	configPath, err := DefaultPath()
+	if err != nil || configPath != projectConfig {
+		t.Fatalf("DefaultPath = %q, %v; want %q", configPath, err, projectConfig)
+	}
+	secretsPath, err := SecretsPath()
+	if want := filepath.Join(userFolder, "querylynx", "secrets.json"); err != nil || secretsPath != want {
+		t.Fatalf("SecretsPath = %q, %v; want %q", secretsPath, err, want)
+	}
+	if _, err := PasswordStore("vault"); err == nil {
+		t.Fatal(`PasswordStore("vault"): want an error`)
 	}
 }

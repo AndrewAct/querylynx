@@ -39,7 +39,8 @@ type Service struct {
 	entries map[string]*entry // fixed at construction; each entry locks itself
 	names   []string
 	getenv  func(string) string
-	secrets secret.Store
+	// passwordStore opens the store a connection's password_from names.
+	passwordStore func(from string) (secret.Store, error)
 	// open opens a connector; tests replace it to serve without a database.
 	open func(ctx context.Context, dialect string, cfg connector.Config) (connector.Connector, error)
 }
@@ -52,15 +53,16 @@ type entry struct {
 
 // NewService serves cfg's connections under policy; zero policy fields take defaults.
 // Connection strings and passwords are resolved when a connection opens: from
-// the environment, and from the OS keychain for password_from "keychain".
+// the environment, and from the store password_from names (the OS keychain or
+// the QueryLynx password file).
 func NewService(policy connector.ExecutionPolicy, cfg config.Config) *Service {
 	s := &Service{
-		policy:  policy.WithDefaults(),
-		entries: make(map[string]*entry, len(cfg.Connections)),
-		names:   cfg.Names(),
-		getenv:  os.Getenv,
-		secrets: secret.Keychain(),
-		open:    registry.New,
+		policy:        policy.WithDefaults(),
+		entries:       make(map[string]*entry, len(cfg.Connections)),
+		names:         cfg.Names(),
+		getenv:        os.Getenv,
+		passwordStore: config.PasswordStore,
+		open:          registry.New,
 	}
 	for name, spec := range cfg.Connections {
 		s.entries[name] = &entry{spec: spec}
@@ -68,10 +70,10 @@ func NewService(policy connector.ExecutionPolicy, cfg config.Config) *Service {
 	return s
 }
 
-// WithSecrets makes s read keychain passwords from store instead of the OS
-// keychain, for checking a connection before its password is saved.
+// WithSecrets makes s read every stored password from store, whichever store
+// password_from names, for checking a connection before its password is saved.
 func (s *Service) WithSecrets(store secret.Store) *Service {
-	s.secrets = store
+	s.passwordStore = func(string) (secret.Store, error) { return store, nil }
 	return s
 }
 
@@ -171,19 +173,25 @@ func (s *Service) connect(ctx context.Context, name string) (connector.Connector
 	return c, nil
 }
 
-// resolveDSN returns the full connection string, adding the keychain password
+// resolveDSN returns the full connection string, adding the stored password
 // when the connection takes one. Errors never include the password.
 func (s *Service) resolveDSN(name string, spec config.Connection) (string, error) {
 	dsn, err := spec.ResolveDSN(s.getenv)
-	if err != nil || spec.PasswordFrom != config.PasswordFromKeychain {
+	if err != nil || spec.PasswordFrom == "" {
 		return dsn, err
 	}
-	password, err := s.secrets.Get(name)
-	if errors.Is(err, secret.ErrNotFound) {
-		return "", fmt.Errorf("no password in the keychain; run `querylynx connect %s`", name)
+	store, err := s.passwordStore(spec.PasswordFrom)
+	if err != nil {
+		return "", err
+	}
+	password, err := store.Get(name)
+	// Both are fixed by connecting again: a missing password, and a keychain
+	// connection (configured on a Mac, say) on a system without a keychain.
+	if errors.Is(err, secret.ErrNotFound) || errors.Is(err, secret.ErrUnsupported) {
+		return "", fmt.Errorf("%w; run `querylynx connect %s`", err, name)
 	}
 	if err != nil {
-		return "", fmt.Errorf("password from the keychain: %w", err)
+		return "", fmt.Errorf("read the password: %w", err)
 	}
 	return config.WithPassword(dsn, password)
 }

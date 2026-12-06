@@ -69,22 +69,29 @@ func (p *prompter) confirm(question string, defaultYes bool) (bool, error) {
 	return strings.HasPrefix(strings.ToLower(answer), "y"), nil
 }
 
-// runConnect adds or replaces one connection: the password goes to the OS
-// keychain, the rest of the connection string to the config file. Nothing is
-// saved until the connection works.
+// runConnect adds or replaces one connection: the password goes to a password
+// store (the OS keychain, else the QueryLynx password file), the rest of the
+// connection string to the config file. Nothing is saved until the connection works.
 func runConnect(args []string) int {
 	fs, configPath := newFlags("connect")
+	storeFlag := fs.String("password-store", "", `where to keep the password: "keychain" (the default where available) or "file" (an owner-only file)`)
 	noRegister := fs.Bool("no-register", false, "do not offer to register QueryLynx with Claude Code or Codex")
 	if fs.Parse(args) != nil {
 		return 2
 	}
 	if fs.NArg() != 1 || !config.ValidName(fs.Arg(0)) {
-		fmt.Fprintln(os.Stderr, "usage: querylynx connect [--config PATH] [--no-register] NAME  (NAME: lowercase letters, digits, '-' and '_')")
+		fmt.Fprintln(os.Stderr, "usage: querylynx connect [--config PATH] [--password-store keychain|file] [--no-register] NAME  (NAME: lowercase letters, digits, '-' and '_')")
+		return 2
+	}
+	saveTo, err := choosePasswordStore(*storeFlag)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "querylynx connect: %v\n", err)
 		return 2
 	}
 	name := fs.Arg(0)
 	p := newPrompter()
-	if err := connect(context.Background(), p, *configPath, name, secret.Keychain()); err != nil {
+	stores := passwordStores{saveTo: saveTo, open: config.PasswordStore}
+	if err := connect(context.Background(), p, *configPath, name, stores); err != nil {
 		fmt.Fprintf(os.Stderr, "querylynx connect: %v\n", err)
 		return 1
 	}
@@ -94,7 +101,39 @@ func runConnect(args []string) int {
 	return 0
 }
 
-func connect(ctx context.Context, p *prompter, configPath, name string, store secret.Store) error {
+// choosePasswordStore returns the password_from value for a new password: the
+// --password-store flag, else the keychain where this build can use one, else
+// the password file.
+func choosePasswordStore(flagValue string) (string, error) {
+	switch flagValue {
+	case "":
+		if secret.KeychainSupported {
+			return config.PasswordFromKeychain, nil
+		}
+		return config.PasswordFromFile, nil
+	case config.PasswordFromKeychain:
+		if !secret.KeychainSupported {
+			return "", fmt.Errorf("%w; use --password-store file", secret.ErrUnsupported)
+		}
+		return config.PasswordFromKeychain, nil
+	case config.PasswordFromFile:
+		return config.PasswordFromFile, nil
+	default:
+		return "", fmt.Errorf("--password-store %q: want keychain or file", flagValue)
+	}
+}
+
+// storeOpener opens the store a password_from value names; tests replace it.
+type storeOpener func(from string) (secret.Store, error)
+
+// passwordStores says where connect saves a new password (a password_from
+// value) and how to open each store.
+type passwordStores struct {
+	saveTo string
+	open   storeOpener
+}
+
+func connect(ctx context.Context, p *prompter, configPath, name string, stores passwordStores) error {
 	path, err := resolveConfigPath(configPath)
 	if err != nil {
 		return err
@@ -130,7 +169,7 @@ func connect(ctx context.Context, p *prompter, configPath, name string, store se
 
 	conn := config.Connection{DSN: dsn, Description: description}
 	if password != "" {
-		conn.PasswordFrom = config.PasswordFromKeychain
+		conn.PasswordFrom = stores.saveTo
 	}
 
 	// Check the connection with the password held in memory only.
@@ -158,13 +197,11 @@ func connect(ctx context.Context, p *prompter, configPath, name string, store se
 	}
 
 	if password != "" {
-		if err := store.Set(name, password); err != nil {
-			if errors.Is(err, secret.ErrUnsupported) {
-				return fmt.Errorf("%w: put the whole connection string in an environment variable and name it in dsn_env, or use ~/.pgpass", err)
-			}
+		if err := savePassword(stores, conn.PasswordFrom, name, password); err != nil {
 			return err
 		}
 	}
+	previous, replacing := cfg.Connections[name]
 	if cfg.Connections == nil {
 		cfg.Connections = map[string]config.Connection{}
 	}
@@ -174,9 +211,83 @@ func connect(ctx context.Context, p *prompter, configPath, name string, store se
 	}
 	fmt.Fprintf(p.out, "\nSaved %q to %s (no password in it).\n", name, path)
 	if password != "" {
-		fmt.Fprintln(p.out, "The password is in the macOS keychain, readable only by this querylynx binary.")
+		fmt.Fprintf(p.out, "The password is in %s, %s.\n", storeName(conn.PasswordFrom), whoCanRead(conn.PasswordFrom))
+	}
+	// A password the connection no longer reads must not stay behind in the
+	// store it came from.
+	if replacing && previous.PasswordFrom != "" && previous.PasswordFrom != conn.PasswordFrom {
+		forgetPassword(p.out, stores, previous.PasswordFrom, name)
 	}
 	return nil
+}
+
+// savePassword stores the connection's password in the store from names.
+func savePassword(stores passwordStores, from, name, password string) error {
+	store, err := stores.open(from)
+	if err != nil {
+		return err
+	}
+	err = store.Set(name, password)
+	switch {
+	case err == nil:
+		return nil
+	case from == config.PasswordFromKeychain:
+		return fmt.Errorf("%w; nothing was saved. To keep the password in an owner-only file instead, run: querylynx connect --password-store file %s", err, name)
+	default:
+		return fmt.Errorf("%w; nothing was saved", err)
+	}
+}
+
+// forgetPassword removes the connection's password from the store it used to
+// read. A failure is reported, not returned: the new connection is saved.
+func forgetPassword(out io.Writer, stores passwordStores, from, name string) {
+	if err := deletePassword(stores.open, from, name); err != nil {
+		fmt.Fprintf(out, "Could not remove its old password from %s: %v\n", storeName(from), err)
+		return
+	}
+	fmt.Fprintf(out, "Removed its old password from %s.\n", storeName(from))
+}
+
+// deletePassword removes the connection's password from the store from names.
+// A password that is already gone is not an error.
+func deletePassword(open storeOpener, from, name string) error {
+	store, err := open(from)
+	if err != nil {
+		return err
+	}
+	err = store.Delete(name)
+	if errors.Is(err, secret.ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
+// storeName names the store a password_from value refers to, for messages.
+func storeName(from string) string {
+	switch from {
+	case config.PasswordFromKeychain:
+		return "the macOS keychain"
+	case config.PasswordFromFile:
+		path, err := config.SecretsPath()
+		if err != nil {
+			return "the QueryLynx password file"
+		}
+		return path
+	default:
+		return from
+	}
+}
+
+// whoCanRead says who can read a password kept in the store from names.
+func whoCanRead(from string) string {
+	switch from {
+	case config.PasswordFromKeychain:
+		return "readable only by this querylynx binary"
+	case config.PasswordFromFile:
+		return "readable only by your user account, though by any program it runs"
+	default:
+		return "outside the config file"
+	}
 }
 
 const readOnlyRoleHint = `
@@ -190,7 +301,7 @@ guarantee. To create one, run as the database owner (choose your own password):
 `
 
 // runDisconnect removes a connection from the config file and its password
-// from the keychain. Host registrations stay: they serve every connection.
+// from its password store. Host registrations stay: they serve every connection.
 func runDisconnect(args []string) int {
 	fs, configPath := newFlags("disconnect")
 	if fs.Parse(args) != nil {
@@ -200,14 +311,14 @@ func runDisconnect(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: querylynx disconnect [--config PATH] NAME")
 		return 2
 	}
-	if err := disconnect(os.Stdout, *configPath, fs.Arg(0), secret.Keychain()); err != nil {
+	if err := disconnect(os.Stdout, *configPath, fs.Arg(0), config.PasswordStore); err != nil {
 		fmt.Fprintf(os.Stderr, "querylynx disconnect: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
-func disconnect(out io.Writer, configPath, name string, store secret.Store) error {
+func disconnect(out io.Writer, configPath, name string, open storeOpener) error {
 	path, err := resolveConfigPath(configPath)
 	if err != nil {
 		return err
@@ -220,8 +331,8 @@ func disconnect(out io.Writer, configPath, name string, store secret.Store) erro
 	if !ok {
 		return fmt.Errorf("no connection %q in %s", name, path)
 	}
-	if conn.PasswordFrom == config.PasswordFromKeychain {
-		if err := store.Delete(name); err != nil && !errors.Is(err, secret.ErrNotFound) {
+	if conn.PasswordFrom != "" {
+		if err := deletePassword(open, conn.PasswordFrom, name); err != nil {
 			return err
 		}
 	}
@@ -234,8 +345,8 @@ func disconnect(out io.Writer, configPath, name string, store secret.Store) erro
 		return err
 	}
 	fmt.Fprintf(out, "Removed %q from %s", name, path)
-	if conn.PasswordFrom == config.PasswordFromKeychain {
-		fmt.Fprint(out, " and its password from the keychain")
+	if conn.PasswordFrom != "" {
+		fmt.Fprintf(out, " and its password from %s", storeName(conn.PasswordFrom))
 	}
 	fmt.Fprintln(out, ".")
 	return nil

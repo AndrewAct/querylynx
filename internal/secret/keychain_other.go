@@ -2,8 +2,12 @@
 
 package secret
 
-// Keychain returns a Store that reports ErrUnsupported: only the macOS keychain
-// is supported so far. Use dsn_env or ~/.pgpass on other platforms.
+// KeychainSupported reports whether this build can keep passwords in the OS
+// keychain. Only the macOS keychain is supported so far; elsewhere passwords go
+// to the password file (File).
+const KeychainSupported = false
+
+// Keychain returns a Store that reports ErrUnsupported.
 func Keychain() Store { return unsupported{} }
 
 type unsupported struct{}

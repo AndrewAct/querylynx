@@ -1,8 +1,9 @@
 // Package config reads and writes the local QueryLynx configuration: the named
 // database connections a host agent may query. A tool call carries only a
 // connection name. The connection string comes from this file without its
-// password; the password comes from the OS keychain (password_from), or the whole
-// string from an environment variable the file names. Nothing here is model-visible.
+// password; the password comes from the store password_from names (the OS
+// keychain or the QueryLynx password file), or the whole string from an
+// environment variable the file names. Nothing here is model-visible.
 package config
 
 import (
@@ -16,6 +17,9 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"querylynx/internal/privatefile"
+	"querylynx/internal/secret"
 )
 
 // EnvPath overrides the default config file location.
@@ -28,9 +32,15 @@ type Config struct {
 	Connections map[string]Connection `json:"connections"`
 }
 
-// PasswordFromKeychain is the password_from value that reads the connection's
-// password from the OS keychain, stored there by `querylynx connect`.
-const PasswordFromKeychain = "keychain"
+// Values of password_from: the store that holds a connection's password under
+// the connection's name. `querylynx connect` puts the password there.
+const (
+	// PasswordFromKeychain reads the password from the OS keychain.
+	PasswordFromKeychain = "keychain"
+	// PasswordFromFile reads it from the QueryLynx password file (SecretsPath),
+	// readable only by the user, for systems without a keychain QueryLynx can use.
+	PasswordFromFile = "file"
+)
 
 // Connection is one named database. Exactly one of DSN and DSNEnv is set.
 type Connection struct {
@@ -42,8 +52,8 @@ type Connection struct {
 	// DSN is a connection string without a password, for databases that
 	// authenticate another way (for Postgres: ~/.pgpass, PGPASSWORD, peer auth).
 	DSN string `json:"dsn,omitempty"`
-	// PasswordFrom names where the password for DSN comes from: "keychain", or
-	// empty when the database authenticates another way.
+	// PasswordFrom names where the password for DSN comes from: "keychain" or
+	// "file", or empty when the database authenticates another way.
 	PasswordFrom string `json:"password_from,omitempty"`
 	// Description tells the host agent what the database holds.
 	Description string `json:"description,omitempty"`
@@ -55,21 +65,43 @@ var (
 	kvPasswordRe = regexp.MustCompile(`(?i)(^|\s)password\s*=`)
 )
 
-// DefaultPath returns $QUERYLYNX_CONFIG, else $XDG_CONFIG_HOME/querylynx/config.json,
-// else ~/.config/querylynx/config.json (on every platform, so one path works in
-// the README, in host configuration, and in scripts).
+// DefaultPath returns $QUERYLYNX_CONFIG, else config.json in the QueryLynx
+// folder (see userDir).
 func DefaultPath() (string, error) {
 	if p := os.Getenv(EnvPath); p != "" {
 		return p, nil
 	}
+	dir, err := userDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "config.json"), nil
+}
+
+// SecretsPath returns the password file: secrets.json in the QueryLynx folder.
+// Like the keychain, there is one per user, whichever config file names the
+// connection. QUERYLYNX_CONFIG does not move it, so a config file kept in a
+// project folder never draws passwords into that folder.
+func SecretsPath() (string, error) {
+	dir, err := userDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "secrets.json"), nil
+}
+
+// userDir returns $XDG_CONFIG_HOME/querylynx, else ~/.config/querylynx, on
+// every platform, so one path works in the README, in host configuration, and
+// in scripts.
+func userDir() (string, error) {
 	if dir := os.Getenv("XDG_CONFIG_HOME"); dir != "" {
-		return filepath.Join(dir, "querylynx", "config.json"), nil
+		return filepath.Join(dir, "querylynx"), nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("config: locate home directory: %w", err)
 	}
-	return filepath.Join(home, ".config", "querylynx", "config.json"), nil
+	return filepath.Join(home, ".config", "querylynx"), nil
 }
 
 // Load reads and validates the configuration file at path; an empty path means
@@ -127,9 +159,9 @@ func (conn Connection) validate(name string) error {
 	case conn.DSNEnv != "" && !envNameRe.MatchString(conn.DSNEnv):
 		return fmt.Errorf("connection %q: dsn_env %q is not an environment variable name", name, conn.DSNEnv)
 	case conn.DSN != "" && hasPassword(conn.DSN):
-		return fmt.Errorf("connection %q: dsn contains a password; run `querylynx connect %s` to move it to the keychain", name, name)
-	case conn.PasswordFrom != "" && conn.PasswordFrom != PasswordFromKeychain:
-		return fmt.Errorf("connection %q: password_from %q: the only supported value is %q", name, conn.PasswordFrom, PasswordFromKeychain)
+		return fmt.Errorf("connection %q: dsn contains a password; run `querylynx connect %s` to keep it out of the config file", name, name)
+	case conn.PasswordFrom != "" && conn.PasswordFrom != PasswordFromKeychain && conn.PasswordFrom != PasswordFromFile:
+		return fmt.Errorf("connection %q: password_from %q: want %q or %q", name, conn.PasswordFrom, PasswordFromKeychain, PasswordFromFile)
 	case conn.PasswordFrom != "" && conn.DSN == "":
 		return fmt.Errorf("connection %q: password_from applies to dsn; dsn_env already holds the whole connection string", name)
 	}
@@ -193,8 +225,8 @@ func LoadForEdit(path string) (Config, error) {
 	return Config{}, err
 }
 
-// Save validates c and writes it to c.Path, readable only by the owner. It
-// writes a temporary file and renames it, so a crash never leaves half a file.
+// Save validates c and writes it to c.Path, readable only by the owner,
+// replacing the file in one step (see privatefile.Write).
 func (c Config) Save() error {
 	if err := c.Validate(); err != nil {
 		return fmt.Errorf("config: %w", err)
@@ -207,29 +239,26 @@ func (c Config) Save() error {
 	if err := enc.Encode(c); err != nil {
 		return fmt.Errorf("config: encode: %w", err)
 	}
-	raw := buf.Bytes()
-	if err := os.MkdirAll(filepath.Dir(c.Path), 0o700); err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(c.Path), ".config-*.json")
-	if err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
-	defer os.Remove(tmp.Name()) // no-op after a successful rename
-	if _, err := tmp.Write(raw); err != nil {
-		tmp.Close()
-		return fmt.Errorf("config: write %s: %w", tmp.Name(), err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
-	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
-	if err := os.Rename(tmp.Name(), c.Path); err != nil {
-		return fmt.Errorf("config: %w", err)
+	if err := privatefile.Write(c.Path, buf.Bytes()); err != nil {
+		return fmt.Errorf("config: write %s: %w", c.Path, err)
 	}
 	return nil
+}
+
+// PasswordStore opens the store a password_from value names.
+func PasswordStore(from string) (secret.Store, error) {
+	switch from {
+	case PasswordFromKeychain:
+		return secret.Keychain(), nil
+	case PasswordFromFile:
+		path, err := SecretsPath()
+		if err != nil {
+			return nil, err
+		}
+		return secret.File(path), nil
+	default:
+		return nil, fmt.Errorf("password_from %q: want %q or %q", from, PasswordFromKeychain, PasswordFromFile)
+	}
 }
 
 // ValidName reports whether name can name a connection.

@@ -3,7 +3,7 @@
 //
 //	querylynx mcp      serve MCP over stdio; a host agent (Claude Code, Codex) launches this
 //	querylynx serve    serve MCP over Streamable HTTP on a loopback address
-//	querylynx connect  add a database: password to the OS keychain, the rest to the config file
+//	querylynx connect  add a database: password to the OS keychain (or an owner-only file), the rest to the config file
 //	querylynx disconnect remove a database and its stored password
 //	querylynx doctor   check each configured connection and its role
 //	querylynx ask      ask questions with the built-in pipeline and your own LLM key
@@ -39,9 +39,10 @@ var version = "dev"
 const usage = `querylynx: trustworthy database answers for the agent you already use.
 
 Usage:
-  querylynx connect [--config PATH] [--no-register] NAME
+  querylynx connect [--config PATH] [--password-store keychain|file] [--no-register] NAME
                                                   add or replace a database connection; the
-                                                  password goes to the OS keychain
+                                                  password goes to the OS keychain, or to
+                                                  an owner-only file where there is none
   querylynx disconnect [--config PATH] NAME       remove a connection and its stored password
   querylynx mcp    [--config PATH]                 serve MCP over stdio (launched by a host agent)
   querylynx serve  [--config PATH] [--addr ADDR]   serve MCP over Streamable HTTP

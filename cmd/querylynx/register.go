@@ -62,7 +62,7 @@ var hosts = []host{
 
 // registerHosts offers to register this binary with each installed host. The
 // registration holds no secret: `querylynx mcp` reads the config file and the
-// keychain itself. configFlag is the --config value, passed on only when set.
+// password store itself. configFlag is the --config value, passed on only when set.
 func registerHosts(p *prompter, configFlag string) {
 	command, err := os.Executable()
 	if err == nil {
