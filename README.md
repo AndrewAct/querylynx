@@ -6,7 +6,7 @@ Ask your database from the AI agent you already use, and get answers you can tru
 
 [Quickstart](#quickstart) · [Use it from your agent](#use-it-from-your-agent) · [Architecture](#architecture) · [Development](#development) · [Roadmap](ROADMAP.md)
 
-**Current milestone:** verify Postgres query results and execution controls. One `querylynx` binary serves MCP over stdio (`querylynx mcp`) or HTTP (`querylynx serve`) for connections named in a local config file, checks them with `querylynx doctor`, and keeps the optional `ask` CLI. Verification in Claude Code and Codex is tracked in [Phase 1](ROADMAP.md#phase-1--local-binary-in-two-agents).
+**Current milestone:** verify Postgres query results and execution controls. One `querylynx` binary adds databases with `querylynx connect`, keeping each password out of every config file; serves MCP over stdio (`querylynx mcp`) or HTTP (`querylynx serve`) for the connections it added; checks them with `querylynx doctor`; and keeps the optional `ask` CLI. Verification in Claude Code and Codex is tracked in [Phase 1](ROADMAP.md#phase-1--local-binary-in-two-agents).
 
 ## Quickstart
 
@@ -83,29 +83,25 @@ The tests run `querylynx mcp` over stdio and the executor over HTTP, discover th
 | Which vehicle is in maintenance? | `FLEET-03` (status code 2, defined by a column comment) |
 | How much battery energy did each vehicle that took a trip use? | `FLEET-01`: 13.5 kWh, `FLEET-02`: 14.4 kWh, `FLEET-03`: 9 kWh (stored in Wh) |
 
-### 3. Check the connection
+### 3. Connect the demo database
 
-QueryLynx reads named connections from a config file. Tools take a connection name; the connection string stays in your environment, never in a tool call. Build the binary and check the demo connection, which reads `QUERYLYNX_TEST_DSN`:
+Tools take a connection name, never a connection string. Build the binary and add the demo database under the name `fleet`:
 
 ```bash
 make binary
-(
-  . ./.env && export QUERYLYNX_TEST_DSN
-  bin/querylynx doctor --config config.example.json
-)
+bin/querylynx connect fleet
 ```
 
-`doctor` connects, reports the server and role, warns when the role could change data, and counts how many tables and columns the catalog describes. The fixture's reader role reports `the role cannot change data`.
+When asked, paste the reader connection string, `QUERYLYNX_TEST_DSN` from `.env`; the prompt does not show it. On macOS you can copy it without displaying it: run `(. ./.env && printf %s "$QUERYLYNX_TEST_DSN" | pbcopy)`, paste, and afterwards clear the clipboard with `pbcopy < /dev/null`. For the description, type `Synthetic EV fleet: vehicles, charging sessions, trips`; agents read it in the tool descriptions.
+
+`connect` checks the connection before it saves anything: it connects, reports the server and role, warns when the role could change data, and counts how many tables and columns the catalog describes. The fixture's reader role reports `the role cannot change data`. Then it writes the connection without its password to `~/.config/querylynx/config.json`, keeps the password apart ([where passwords go](#where-passwords-go)), and offers to register QueryLynx with Claude Code and Codex ([use it from your agent](#use-it-from-your-agent)). Run the same checks again at any time with `bin/querylynx doctor`.
 
 ### 4. Ask in plain English with the optional CLI
 
 The built-in pipeline uses an Anthropic or OpenAI model to generate SQL. Set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` to prefill the prompt, or enter the key when asked.
 
 ```bash
-(
-  . ./.env && export QUERYLYNX_TEST_DSN
-  bin/querylynx ask --config config.example.json
-)
+bin/querylynx ask
 ```
 
 Ask one of the questions above. Use `/tables` to see the discovered schema, `/trace` to see the pipeline stages, and `/exit` to close the session. The CLI includes schema sample values in model prompts, so use the synthetic data for this demo.
@@ -114,54 +110,61 @@ The [original larger fleet dataset](deploy/supabase/setup.sql) is still availabl
 
 ## Use it from your agent
 
-A host agent launches `querylynx mcp` and writes the SQL with its own model, so this path needs no QueryLynx LLM key. These commands register the binary built above from the repository root; replace the path with your own. Each host stores the `--env` value, password included, in its local configuration, and `claude mcp get` prints it. The commands load `.env` themselves and stop if `QUERYLYNX_TEST_DSN` is empty, so the host never registers a blank connection string. To check a host step by step on two questions that need the catalog, follow the [host walkthrough](docs/host-walkthrough.md).
+A host agent launches `querylynx mcp` and writes the SQL with its own model, so this path needs no QueryLynx LLM key. After saving a connection, `connect` offers to register the binary with each host it finds: Claude Code at user scope, so every folder sees it, and Codex. Accept, then start a new agent session, because hosts load MCP servers only when a session starts. Check with `claude mcp list` and `codex mcp list`.
 
-```bash
-# Claude Code
-(
-  . ./.env
-  : "${QUERYLYNX_TEST_DSN:?set QUERYLYNX_TEST_DSN in .env first}"
-  claude mcp add querylynx -e QUERYLYNX_TEST_DSN="$QUERYLYNX_TEST_DSN" -- \
-    "$PWD/bin/querylynx" mcp --config "$PWD/config.example.json"
-)
+The registration runs `bin/querylynx mcp` and holds no environment values. The password stays where `connect` put it, so neither `~/.claude.json` nor `~/.codex/config.toml` contains it. When a host already has a `querylynx` registration, `connect` shows it and replaces it, and says when it stores environment values that may hold a password. When its input is not a terminal, `connect` prints the registration commands instead of running them.
 
-# Codex
-(
-  . ./.env
-  : "${QUERYLYNX_TEST_DSN:?set QUERYLYNX_TEST_DSN in .env first}"
-  codex mcp add querylynx --env QUERYLYNX_TEST_DSN="$QUERYLYNX_TEST_DSN" -- \
-    "$PWD/bin/querylynx" mcp --config "$PWD/config.example.json"
-)
-```
+Add each database with `bin/querylynx connect NAME`; it appears in a host's next session. `bin/querylynx disconnect NAME` removes a connection and its password. To check a host step by step on two questions that need the catalog, follow the [host walkthrough](docs/host-walkthrough.md).
 
-For your own databases, write `~/.config/querylynx/config.json` (the default location):
+### Where passwords go
+
+| Where `connect` runs | Where the password goes | Who can read it |
+| --- | --- | --- |
+| macOS | The login keychain, under the connection name | The `querylynx` binary that stored it. Any other program, including a rebuilt `querylynx`, gets a system prompt first. After a rebuild, run `bin/querylynx doctor` once and choose **Always Allow**, so the prompt does not interrupt an agent session. |
+| Linux and other systems without a supported keychain, or with `--password-store file` | `~/.config/querylynx/secrets.json` (in `$XDG_CONFIG_HOME/querylynx` when that is set), owner-only | Your user account, including any program it runs. On Linux and macOS, QueryLynx refuses the file if other users can open it. |
+
+There is one password store per user, whichever config file names the connection, so a config file kept in a project never draws passwords into that project.
+
+### Config file
+
+`connect` writes the config file. To write it yourself, for example in CI:
 
 ```json
 {
   "connections": {
+    "fleet": {
+      "dsn": "postgresql://querylynx_test_ro@ep-example.us-east-2.aws.neon.tech/querylynx_demo?sslmode=require",
+      "password_from": "keychain",
+      "description": "Synthetic EV fleet: vehicles, charging sessions, trips"
+    },
     "analytics": {
       "dsn_env": "ANALYTICS_RO_DSN",
       "description": "Read replica of the product analytics database"
-    },
-    "local": { "dsn": "postgres://reader@localhost:5432/app" }
+    }
   }
 }
 ```
 
-`dsn_env` names the variable holding a connection string with a password. `dsn` holds one without a password and is refused if it contains one; Postgres then authenticates through `~/.pgpass` or `PGPASSWORD`. The description appears in the tool descriptions, so the agent knows which connection to use. Use a read-only role; `querylynx doctor` tells you whether yours is.
+- `dsn` is a connection string without a password; QueryLynx refuses one that contains a password.
+- `password_from` names the store that holds the password under the connection name: `keychain` or `file`. Without it, Postgres authenticates through `~/.pgpass`, `PGPASSWORD`, or the server's own rules.
+- `dsn_env` names an environment variable that holds the whole connection string, for CI and scripts. Whatever launches `querylynx` needs that variable, so a host registration that sets it stores the password in the host's settings. The tests use [config.example.json](config.example.json), which reads `QUERYLYNX_TEST_DSN`.
+- `description` appears in the tool descriptions, so the agent knows which connection to use.
+
+Use a read-only role; `connect` and `doctor` tell you whether yours is.
 
 ## Architecture
 
 ```text
 Host agent (stdio) or HTTP client or ask CLI → MCP tools → Executor → Postgres connector
-                                                    ↑
-                            named connections from the config file; secrets from the environment
+                                                               ↑
+                              named connections from the config file,
+                              passwords from the keychain, the password file, or the environment
 ```
 
 | Module | Responsibility |
 | --- | --- |
-| [Command](cmd/querylynx) | One binary: `mcp` (stdio, launched by a host agent; stdout carries protocol messages only), `serve` (Streamable HTTP, loopback by default), `doctor`, and `ask`. |
-| [Config](internal/config/config.go) | Named connections. A connection string comes from the variable named by `dsn_env`, or from `dsn` when it has no password. |
+| [Command](cmd/querylynx) | One binary: `connect` and `disconnect` (add or remove a database and register hosts), `mcp` (stdio, launched by a host agent; stdout carries protocol messages only), `serve` (Streamable HTTP, loopback by default), `doctor`, and `ask`. |
+| [Config](internal/config/config.go) and [password stores](internal/secret) | Named connections. A connection string comes from `dsn` plus the password from the store `password_from` names (the macOS keychain or an owner-only file), or whole from the variable named by `dsn_env`. |
 | [MCP tools](internal/executor/mcpserver.go) | `introspect` (schema with catalog descriptions) and `validate_and_execute`, each taking a connection name. The tool descriptions list the configured connections. Inputs and outputs are defined in [protocol](internal/executor/protocol/protocol.go). |
 | [Executor](internal/executor/service.go) and [Postgres connector](internal/connector/postgres/postgres.go) | Manage connections, validate SQL, and return structured rows from a read-only transaction. The database enforces the statement timeout (default 30s; override with `QUERYLYNX_STATEMENT_TIMEOUT`) and stops queries whose client disappears. Results are capped at 1,000 rows with a `Truncated` flag, whatever LIMIT the SQL contains. Failures come back as classified errors with retry advice. |
 | [Optional agent](internal/agent/pipeline.go) | Route a question to relevant tables, generate and repair SQL, and record a trace. `ask` reaches the executor through an in-process MCP connection, so its queries cross the same tool boundary. Tests can replace the model and executor through their Go interfaces. |
@@ -174,6 +177,7 @@ Host agent (stdio) or HTTP client or ask CLI → MCP tools → Executor → Post
 make check         # build, vet, and unit tests without a database or LLM key
 make test-postgres # stdio and HTTP MCP, execution-control, cancellation, and doctor checks against QUERYLYNX_TEST_DSN
 make binary        # build bin/querylynx
+CGO_ENABLED=0 make check  # build as on Linux, without the macOS keychain: connect uses the password file
 ```
 
 [GitHub Actions](.github/workflows/ci.yml) runs both on pull requests and pushes to `main`. The Postgres check uses a fresh PostgreSQL 17 service container with the same fixture as the quickstart. See [AGENTS.md](AGENTS.md) for shared project decisions and [ROADMAP.md](ROADMAP.md) for milestone acceptance criteria.

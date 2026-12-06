@@ -12,6 +12,7 @@ come later ([Phase 2](../ROADMAP.md#phase-2--prove-answers-and-release)).
 
 You need:
 
+- macOS: the steps use `pbcopy` and the keychain.
 - The demo database loaded and `.env` set up, as in the [Quickstart](../README.md#quickstart).
 - Go 1.25+.
 - Claude Code and Codex installed and signed in. Check with `claude --version` and
@@ -32,7 +33,7 @@ the read-only role and every QueryLynx limit. So, for every question:
   outside the folder without asking; in one trial without QueryLynx it read the
   fixture and README from the repository and answered from the seed data.
 
-## 1. Build and check the connection
+## 1. Build, and copy the reader connection string
 
 From the repository root:
 
@@ -40,21 +41,14 @@ From the repository root:
 REPO="$PWD"
 make binary
 (
-  . ./.env && export QUERYLYNX_TEST_DSN
-  bin/querylynx doctor --config config.example.json
+  . ./.env
+  : "${QUERYLYNX_TEST_DSN:?set QUERYLYNX_TEST_DSN in .env first}"
+  printf %s "$QUERYLYNX_TEST_DSN" | pbcopy
 )
 ```
 
-You should see three `ok` lines:
-
-```text
-fleet (postgres): Synthetic EV fleet: vehicles, charging sessions, trips
-  ok    connected in ...: PostgreSQL 17..., database ..., user querylynx_test_ro
-  ok    the role cannot change data
-  ok    discovered 3 tables and 14 columns in ...; the catalog describes 3 of the tables and 9 of the columns
-```
-
-If a line says `FAIL`, fix it before going on: the hosts will hit the same error.
+The last command copies the reader connection string to the clipboard without
+showing it; you paste it in step 3.
 
 Later steps use `$REPO`, which exists only in this terminal. In a new terminal or
 tab, set it again first: `REPO=~/dev/querylynx` (your clone's path).
@@ -68,38 +62,74 @@ cd ~/querylynx-demo
 
 Run the agents here, not in the repository or another project: the folder decides
 what an agent can reach besides QueryLynx. In a trial in the repository, Claude Code
-had no QueryLynx tools, because its registration belongs to the folder where it was
-added. It read the expected answers from the fixture and tried `psql` with the
-connection string from `.env`. Keep the folder outside any directory with its own
-`CLAUDE.md` or `AGENTS.md`, so only your global instructions load.
+had no QueryLynx tools, read the expected answers from the fixture, and tried `psql`
+with the connection string from `.env`. Keep the folder outside any directory with
+its own `CLAUDE.md` or `AGENTS.md`, so only your global instructions load.
 
 Do not export `QUERYLYNX_TEST_DSN` in this terminal. The agents should reach the
 database only through QueryLynx, never through `psql` with your connection string.
 
-## 3. Register QueryLynx in Claude Code
+## 3. Connect the fleet database
 
-In `~/querylynx-demo`:
+Still in `~/querylynx-demo`:
 
 ```bash
-(
-  : "${REPO:?set REPO to the repository path first, e.g. REPO=~/dev/querylynx}"
-  . "$REPO/.env"
-  : "${QUERYLYNX_TEST_DSN:?set QUERYLYNX_TEST_DSN in .env first}"
-  claude mcp add querylynx -e QUERYLYNX_TEST_DSN="$QUERYLYNX_TEST_DSN" -- \
-    "$REPO/bin/querylynx" mcp --config "$REPO/config.example.json"
-)
-claude mcp list
+"$REPO/bin/querylynx" connect fleet
 ```
 
-You should see a line starting with `querylynx:` and ending with `✔ Connected`.
+Answer its two questions:
 
-The registration is stored for this folder only (Claude Code's local scope), with the
-password, in `~/.claude.json`.
+1. Paste the connection string (Cmd+V) and press Enter. The prompt shows nothing
+   while you paste.
+2. For the description, type `Synthetic EV fleet: vehicles, charging sessions, trips`
+   and press Enter. The agents read it in the tool descriptions.
 
-**Never run `claude mcp get querylynx` while recording:** it prints the environment,
-password included. `claude mcp list` does not.
+`connect` checks the database before it saves anything. You should see three `ok`
+lines, then where it saved the connection and the password:
 
-## 4. Ask Claude Code
+```text
+fleet (postgres): Synthetic EV fleet: vehicles, charging sessions, trips
+  ok    connected in ...: PostgreSQL 17..., database ..., user querylynx_test_ro
+  ok    the role cannot change data
+  ok    discovered 3 tables and 14 columns in ...; the catalog describes 3 of the tables and 9 of the columns
+
+Saved "fleet" to /Users/.../.config/querylynx/config.json (no password in it).
+The password is in the macOS keychain, readable only by this querylynx binary.
+```
+
+If a line says `fail`, nothing was saved: fix the problem and run the command
+again. The hosts would hit the same error.
+
+Then `connect` offers to register QueryLynx with Claude Code and with Codex, and
+shows each command before running it. Press Enter to accept both. Claude Code gets
+it at user scope, for every folder; Codex stores it for every folder too. If a host
+already has a `querylynx` registration, for example from an earlier run of this
+walkthrough, `connect` removes it first and says whether it stored environment
+values. It runs from this folder so that it also finds a Claude Code registration
+that belongs to this folder only.
+
+Clear the clipboard, which still holds the password:
+
+```bash
+pbcopy < /dev/null
+```
+
+## 4. Check the registrations
+
+```bash
+claude mcp list
+codex mcp list
+```
+
+Claude Code should print a line starting with `querylynx:` and ending with
+`✔ Connected`. Codex should print a `querylynx` row with status `enabled`.
+
+Neither registration holds the password, only the path to `querylynx mcp`: the
+password stays in the keychain. `claude mcp get querylynx` and
+`codex mcp get --json querylynx` are safe to show while recording; check that
+neither lists environment values.
+
+## 5. Ask Claude Code
 
 Start a session in the same folder:
 
@@ -131,26 +161,6 @@ In the fleet database, how much battery energy did each vehicle that took a trip
 Fill in the second row. Type `/export` to save the conversation for the write-up, then
 `/exit`.
 
-## 5. Register QueryLynx in Codex
-
-Still in `~/querylynx-demo`:
-
-```bash
-(
-  : "${REPO:?set REPO to the repository path first, e.g. REPO=~/dev/querylynx}"
-  . "$REPO/.env"
-  : "${QUERYLYNX_TEST_DSN:?set QUERYLYNX_TEST_DSN in .env first}"
-  codex mcp add querylynx --env QUERYLYNX_TEST_DSN="$QUERYLYNX_TEST_DSN" -- \
-    "$REPO/bin/querylynx" mcp --config "$REPO/config.example.json"
-)
-codex mcp list
-```
-
-You should see a `querylynx` row with `QUERYLYNX_TEST_DSN=*****` and status
-`enabled`. Codex stores the registration for all folders, with the password, in
-`~/.codex/config.toml`. `codex mcp list` and `codex mcp get` mask the value, but
-`codex mcp get --json` prints it in clear text: do not run it while recording.
-
 ## 6. Ask Codex
 
 ```bash
@@ -160,7 +170,7 @@ codex
 If Codex asks whether to trust the folder, choose yes. Type `/mcp` and check that
 `querylynx` lists the tools `introspect` and `validate_and_execute`. If `querylynx`
 is missing, do not ask the questions: quit Codex, run `codex mcp list`, and repeat
-step 5 until the row is there. Type `/status` and write down the model.
+step 3 until the row is there. Type `/status` and write down the model.
 
 Ask the same first question, approve each `querylynx` tool call if Codex asks, and
 fill in a row. Type `/new` for a fresh conversation, ask the second question, and
@@ -188,23 +198,28 @@ Also note how the agent got there:
 
 ## 8. Clean up
 
-Both hosts store the password, so remove the registrations when you are done:
+The registrations hold no password, so you can keep them, and the connection, for
+the next run. To remove everything:
 
 ```bash
-cd ~/querylynx-demo
-claude mcp remove querylynx -s local
+claude mcp remove querylynx -s user
 codex mcp remove querylynx
+"$REPO/bin/querylynx" disconnect fleet
 ```
 
-Keep `~/querylynx-demo` if you will repeat the run; otherwise delete it.
+`disconnect` removes the connection from the config file and its password from the
+keychain. Keep `~/querylynx-demo` if you will repeat the run; otherwise delete it.
 
 ## If something goes wrong
 
 | What you see | What to do |
 | --- | --- |
-| `set REPO to the repository path first`, or `no such file or directory: /.env` | This terminal has no `$REPO`. Set it to your clone's path, e.g. `REPO=~/dev/querylynx`, and run the step again. |
+| `no such file or directory: /bin/querylynx` | This terminal has no `$REPO`. Set it to your clone's path, e.g. `REPO=~/dev/querylynx`, and run the step again. |
 | `set QUERYLYNX_TEST_DSN in .env first` | `.env` has no reader connection string. Go back to the [Quickstart](../README.md#2-verify-the-results). |
-| `claude mcp list` shows `✘ Failed to connect` | Run step 1 again. Check that `"$REPO/bin/querylynx"` exists; if `$REPO` is empty, you opened a new terminal: `cd` to the repository and set `REPO="$PWD"` again. |
+| `querylynx connect: want a connection URL such as postgresql://...` | The clipboard did not hold the connection string. Run the copy command in step 1 again, then step 3. |
+| `claude mcp list` shows `✘ Failed to connect` | Run `"$REPO/bin/querylynx" doctor`: it reads the same config file as the host's `querylynx mcp` and checks each connection. If the binary moved, run step 3 again so the registration points to it. |
+| A macOS dialog asks to let `querylynx` use the keychain | The binary was rebuilt after `connect` stored the password. Choose **Always Allow**. After each rebuild, run `"$REPO/bin/querylynx" doctor` once before starting an agent, so the dialog does not appear during a session. |
+| A tool call says `no password stored` | The password is missing from the keychain. Run step 3 again. |
 | The agent says it has no database tools | Registration happened after the session started. Exit and start the agent again. |
 | The agent asks for a connection string | Do not give it one. Write the question down as a failure, with what the agent tried. |
 | Codex `/mcp` has no `querylynx` | Quit Codex and run `codex mcp list`. If the row is missing, the add step failed: read its error, fix it, and check the list again before starting Codex. |

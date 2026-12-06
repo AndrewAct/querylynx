@@ -1,6 +1,6 @@
 # QueryLynx Roadmap
 
-Updated: 2026-12-05. This file owns milestone status and next steps.
+Updated: 2026-12-06. This file owns milestone status and next steps.
 
 ## Direction
 
@@ -132,6 +132,26 @@ a local repair-shop database) were served at once, and one question used both, t
 agent passing the VIN from one into the other's filter. `~/.pgpass` was rejected as
 the fallback store: it is Postgres-only.
 
+On 2026-12-06 (commit `4f594d9`), `connect` gained a password file for builds
+without a keychain QueryLynx can use (Linux, Windows, macOS without cgo) and for
+`--password-store file`: the password goes to `~/.config/querylynx/secrets.json`
+and the config records `password_from: "file"`. Like the keychain, the file is one
+per user; `QUERYLYNX_CONFIG` does not move it, so a config file in a project never
+draws passwords into the project. It is written owner-only through a temporary file
+and a rename, refused like an ssh key when other users can open it, and never
+quoted in errors. Connecting again with another store, or without a password,
+deletes the old password. Against local PostgreSQL 17.2 with password
+authentication, `make test-postgres` passed, including a new test in which, with
+`PGPASSWORD` and `~/.pgpass` switched off, a wrong password in the file fails and
+the right one works. The suite also passed in a build without the keychain
+(`CGO_ENABLED=0`), and the binary cross-compiles for Linux and Windows. Each of six
+deliberate breaks failed a test; one, an error quoting the damaged file, first
+passed, because a JSON syntax error quotes a single character, so the test now
+uses a damaged file the decoder quotes in full. Linux runs these tests in CI once
+pushed; Windows is compiled only. The README and the host walkthrough now add the
+demo database with `connect`, so no host's settings hold the password. Codex still
+holds the 2026-12-05 registration, password included, until `connect` replaces it.
+
 ## Phase 0 — Finish the Postgres slice (now)
 
 - [x] Add a fixed, disposable fleet fixture with reference SQL and expected
@@ -169,13 +189,12 @@ the fallback store: it is Postgres-only.
 **Done when:** another developer can reproduce the run; reference results match;
 execution-control checks pass. SQL execution success alone is not correctness.
 
-**Next action (2026-12-06 morning):** add a QueryLynx-owned password file as the
-fallback where no keychain exists, and as an opt-in (`--password-store file`), so
-every platform and every future connector keeps the same paste-and-save flow. Then
-document `connect` in README and the walkthrough, and rerun both hosts registered by
-`connect` instead of by hand. Decided 2026-12-05: add a second Neon database, `shop`
-(repair tickets keyed by VIN, its own read-only role, a reloadable fixture in the
-repository), for the multi-database demo; MySQL waits until after the 2026-12-10 demo.
+**Next action (2026-12-06):** Andrew reruns both hosts with the
+[host walkthrough](docs/host-walkthrough.md), registered by `connect` from
+`~/querylynx-demo`, which also replaces the old Codex registration. Then add the
+second Neon database, `shop` (repair tickets keyed by VIN, its own read-only role,
+a reloadable fixture in the repository), for the multi-database demo; MySQL waits
+until after the 2026-12-10 demo.
 
 ## Phase 1 — Local binary in two agents
 
@@ -189,7 +208,9 @@ repository), for the multi-database demo; MySQL waits until after the 2026-12-10
       environment; tools take a connection name, never a DSN.
 - [x] `querylynx connect` / `disconnect`: check before saving, password in the macOS
       keychain, offer host registration without secrets.
-- [ ] Password-file fallback where no keychain exists, and `--password-store file`.
+- [x] Password-file fallback where no keychain exists, and `--password-store file`:
+      owner-only, refused when others can open it, verified against Postgres with
+      password authentication and in a build without the keychain.
 - [x] Add `querylynx doctor`: report the connection, and warn when the role can write.
 - [x] Trace ID contract: the server mints an ID on the first call that carries a
       question, later calls pass it back, and a call with neither is recorded as
@@ -217,6 +238,8 @@ for each question. Compatibility claims name the clients and versions tested.
       to the trace log.
 - [ ] Release with GoReleaser to GitHub Releases and a Homebrew tap, plus a
       checksummed curl installer. Gate releases on CI plus the local host evaluation.
+      Build macOS binaries with cgo: without it there is no keychain, and `connect`
+      falls back to the password file.
 
 **Done when:** a new user installs with one command, connects a host agent, and
 gets the documented pass rate on the fixture.
