@@ -28,10 +28,11 @@ func TestMCPPasswordFileErrorsHideThePassword(t *testing.T) {
 		t.Fatal(err)
 	}
 	const password = "File!Secret/1 x"
-	if err := secret.File(secretsPath).Set("shop", password); err != nil {
+	const shopDSN = "postgres://reader@127.0.0.1:1/shop?connect_timeout=1"
+	if err := secret.File(secretsPath).Set("shop", bindPassword(t, shopDSN, password)); err != nil {
 		t.Fatal(err)
 	}
-	s := startMCP(t, `{"connections": {"shop": {"dsn": "postgres://reader@127.0.0.1:1/shop?connect_timeout=1", "password_from": "file"}}}`)
+	s := startMCP(t, `{"connections": {"shop": {"dsn": "`+shopDSN+`", "password_from": "file"}}}`)
 
 	unreachable := s.toolCall(t, "introspect", map[string]any{"connection": "shop"})
 	if !unreachable.IsError || !strings.Contains(unreachable.text(), "connection") {
@@ -71,7 +72,7 @@ func TestPostgresConnectKeepsThePasswordInTheChosenStore(t *testing.T) {
 	if dsn == "" {
 		t.Skip("QUERYLYNX_TEST_DSN is unset; see the README quickstart")
 	}
-	_, password, err := config.SplitPassword(dsn)
+	savedDSN, password, err := config.SplitPassword(dsn)
 	if err != nil || password == "" {
 		t.Skip("QUERYLYNX_TEST_DSN is not a postgres:// URL with a password")
 	}
@@ -102,7 +103,7 @@ func TestPostgresConnectKeepsThePasswordInTheChosenStore(t *testing.T) {
 	if strings.Contains(string(rawConfig), password) || !strings.Contains(string(rawConfig), `"password_from": "file"`) {
 		t.Fatalf("config file holds the password or lacks password_from file:\n%s", rawConfig)
 	}
-	if stored, err := secret.File(secretsPath).Get("fleet"); err != nil || stored != password {
+	if got, err := storedPassword(secret.File(secretsPath), savedDSN); err != nil || got != password {
 		t.Fatalf("password file: got a different password or %v", err)
 	}
 	if strings.Contains(out.String(), password) {
@@ -115,7 +116,7 @@ func TestPostgresConnectKeepsThePasswordInTheChosenStore(t *testing.T) {
 	t.Setenv("PGPASSWORD", "")
 	t.Setenv("PGPASSFILE", filepath.Join(t.TempDir(), "no-pgpass"))
 	query := map[string]any{"connection": "fleet", "query": "SELECT count(*) AS vehicles FROM vehicles"}
-	if err := secret.File(secretsPath).Set("fleet", password+"-wrong"); err != nil {
+	if err := secret.File(secretsPath).Set("fleet", bindPassword(t, savedDSN, password+"-wrong")); err != nil {
 		t.Fatal(err)
 	}
 	wrong := startMCP(t, string(rawConfig))
@@ -123,7 +124,7 @@ func TestPostgresConnectKeepsThePasswordInTheChosenStore(t *testing.T) {
 		t.Fatal("a wrong password in the file still connected; this test needs a server that checks passwords")
 	}
 	wrong.stop(t)
-	if err := secret.File(secretsPath).Set("fleet", password); err != nil {
+	if err := secret.File(secretsPath).Set("fleet", bindPassword(t, savedDSN, password)); err != nil {
 		t.Fatal(err)
 	}
 	right := startMCP(t, string(rawConfig))
@@ -138,7 +139,7 @@ func TestPostgresConnectKeepsThePasswordInTheChosenStore(t *testing.T) {
 	if err := connect(ctx, p, configPath, "fleet", passwordStores{saveTo: config.PasswordFromKeychain, open: open}); err != nil {
 		t.Fatalf("connect again: %v\n%s", err, out)
 	}
-	if keychain["fleet"] != password {
+	if got, err := storedPassword(keychain, savedDSN); err != nil || got != password {
 		t.Fatal("the keychain does not hold the password after connecting again")
 	}
 	if _, err := os.Stat(secretsPath); !errors.Is(err, os.ErrNotExist) {
@@ -158,4 +159,22 @@ func TestPostgresConnectKeepsThePasswordInTheChosenStore(t *testing.T) {
 	if _, err := os.Stat(configPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("config file after disconnecting the last connection: %v", err)
 	}
+}
+
+func bindPassword(t *testing.T, dsn, password string) string {
+	t.Helper()
+	stored, err := config.BindPassword(dsn, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stored
+}
+
+// storedPassword returns the password store holds for "fleet", bound to dsn.
+func storedPassword(store secret.Store, dsn string) (string, error) {
+	stored, err := store.Get("fleet")
+	if err != nil {
+		return "", err
+	}
+	return config.BoundPassword(stored, dsn)
 }

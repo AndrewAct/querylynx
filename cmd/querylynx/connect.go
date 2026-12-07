@@ -178,7 +178,14 @@ func connect(ctx context.Context, p *prompter, configPath, name string, stores p
 	if err != nil {
 		return err
 	}
-	svc := executor.NewService(policy, candidate).WithSecrets(secret.Memory{name: password})
+	// The password is bound to its connection string for the check and the store.
+	var bound string
+	if password != "" {
+		if bound, err = config.BindPassword(dsn, password); err != nil {
+			return err
+		}
+	}
+	svc := executor.NewService(policy, candidate).WithSecrets(secret.Memory{name: bound})
 	defer svc.Close()
 	fmt.Fprintln(p.out, "\nChecking the connection before saving anything...")
 	passed, canWrite := checkConnection(ctx, p.out, svc, name)
@@ -197,7 +204,7 @@ func connect(ctx context.Context, p *prompter, configPath, name string, stores p
 	}
 
 	if password != "" {
-		if err := savePassword(stores, conn.PasswordFrom, name, password); err != nil {
+		if err := savePassword(stores, conn.PasswordFrom, name, bound); err != nil {
 			return err
 		}
 	}
@@ -221,13 +228,14 @@ func connect(ctx context.Context, p *prompter, configPath, name string, stores p
 	return nil
 }
 
-// savePassword stores the connection's password in the store from names.
-func savePassword(stores passwordStores, from, name, password string) error {
+// savePassword stores the connection's password, bound to its connection
+// string by config.BindPassword, in the store from names.
+func savePassword(stores passwordStores, from, name, bound string) error {
 	store, err := stores.open(from)
 	if err != nil {
 		return err
 	}
-	err = store.Set(name, password)
+	err = store.Set(name, bound)
 	switch {
 	case err == nil:
 		return nil
@@ -282,7 +290,7 @@ func storeName(from string) string {
 func whoCanRead(from string) string {
 	switch from {
 	case config.PasswordFromKeychain:
-		return "readable only by this querylynx binary"
+		return "readable without a prompt only by this querylynx binary, which sends it only to the server it was saved for"
 	case config.PasswordFromFile:
 		return "readable only by your user account, though by any program it runs"
 	default:

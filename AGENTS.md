@@ -33,9 +33,11 @@ acceptance criteria. Read `README.md` for the existing runnable workflow.
   settings: tools take a connection name from local configuration, and
   `querylynx connect` stores the password by connection name in the OS keychain,
   falling back to a QueryLynx-owned owner-only file, never a database-specific
-  file such as `.pgpass`. Adding a database is paste and save on every platform;
-  `dsn_env` stays for CI. Use a Git-ignored `.env` for demo credentials and the
-  owner DSN only for setup.
+  file such as `.pgpass`. A stored password is bound to the connection string it
+  was saved with and is sent to no other server, so a program that edits the
+  config file cannot redirect it. Adding a database is paste and save on every
+  platform; `dsn_env` stays for CI. Use a Git-ignored `.env` for demo credentials
+  and the owner DSN only for setup.
 - Execution controls cover both query execution and schema discovery, from one
   execution policy. Enforce result limits in code and report truncation; bound
   discovery statistics and sampling. Set the statement timeout in the database

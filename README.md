@@ -131,10 +131,14 @@ Add each database with `bin/querylynx connect NAME`; it appears in a host's next
 
 | Where `connect` runs | Where the password goes | Who can read it |
 | --- | --- | --- |
-| macOS | The login keychain, under the connection name | The `querylynx` binary that stored it. Any other program, including a rebuilt `querylynx`, gets a system prompt first. After a rebuild, run `bin/querylynx doctor` once and choose **Always Allow**, so the prompt does not interrupt an agent session. |
+| macOS | The login keychain, under the connection name | The `querylynx` binary that stored it, without a prompt. Any other program, including a rebuilt `querylynx`, gets a system prompt first. Choose **Always Allow** only right after you rebuilt it yourself, then run `bin/querylynx doctor` once so the prompt does not interrupt an agent session; choose **Deny** whenever an agent session is running. |
 | Linux and other systems without a supported keychain, or with `--password-store file` | `~/.config/querylynx/secrets.json` (in `$XDG_CONFIG_HOME/querylynx` when that is set), owner-only | Your user account, including any program it runs. On Linux and macOS, QueryLynx refuses the file if other users can open it. |
 
 There is one password store per user, whichever config file names the connection, so a config file kept in a project never draws passwords into that project.
+
+Each password is stored with the connection string it was saved for, and QueryLynx sends it to no other server. If the connection string in the config file changes, whoever changed it, QueryLynx refuses to connect until you run `connect` again. A program that can edit your config file, or start `querylynx` with another one, therefore cannot have QueryLynx log in to a server of its choosing.
+
+QueryLynx cannot stop a program that runs as you from reading what you can read: the password file, or a `.env` holding a connection string. Run agents in a folder without such files, and connect with a read-only role, which limits what a leaked password can do.
 
 ### Config file
 

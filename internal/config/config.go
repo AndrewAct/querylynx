@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"querylynx/internal/privatefile"
 	"querylynx/internal/secret"
@@ -299,4 +300,60 @@ func WithPassword(dsn, password string) (string, error) {
 	}
 	quoted := strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(password)
 	return dsn + " password='" + quoted + "'", nil
+}
+
+// A stored password is bound to the connection string it was saved with.
+// The keychain lets querylynx read the password without asking, but the
+// connection string comes from the config file, which any program running as
+// the user can edit or replace with --config. Without the binding, such a
+// program could point the connection at its own server and have querylynx log
+// in there, handing over the password; with it, querylynx refuses to send the
+// password anywhere but where it was saved for.
+
+var (
+	// ErrPasswordNotBound marks a stored value that names no connection string,
+	// such as a bare password saved by an earlier querylynx.
+	ErrPasswordNotBound = errors.New("the stored password is not tied to a connection string")
+	// ErrPasswordForOtherDSN marks a password saved for a connection string
+	// other than the one in the config file.
+	ErrPasswordForOtherDSN = errors.New("the stored password was saved for a different connection string than the config file has")
+)
+
+// boundPassword is the stored form of a password: the password and the
+// connection string, without the password, that it may be sent with.
+type boundPassword struct {
+	DSN      string `json:"dsn"`
+	Password string `json:"password"`
+}
+
+// BindPassword returns the value to store for password, bound to dsn.
+func BindPassword(dsn, password string) (string, error) {
+	if dsn == "" {
+		return "", errors.New("bind a password: no connection string")
+	}
+	// JSON would replace invalid UTF-8 and store a different password.
+	if !utf8.ValidString(dsn) || !utf8.ValidString(password) {
+		return "", errors.New("bind a password: the connection string or password is not valid UTF-8")
+	}
+	stored, err := json.Marshal(boundPassword{DSN: dsn, Password: password})
+	if err != nil {
+		return "", fmt.Errorf("bind a password: %w", err)
+	}
+	return string(stored), nil
+}
+
+// BoundPassword returns the password in stored if it was bound to dsn.
+// Errors never include stored, which can hold the password.
+func BoundPassword(stored, dsn string) (string, error) {
+	var bound boundPassword
+	decoder := json.NewDecoder(strings.NewReader(stored))
+	decoder.DisallowUnknownFields()
+	// The decoder's own error can quote the stored text, so it is not passed on.
+	if err := decoder.Decode(&bound); err != nil || bound.DSN == "" || decoder.More() {
+		return "", ErrPasswordNotBound
+	}
+	if bound.DSN != dsn {
+		return "", ErrPasswordForOtherDSN
+	}
+	return bound.Password, nil
 }

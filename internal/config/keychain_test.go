@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,6 +49,52 @@ func TestWithPasswordRoundTrips(t *testing.T) {
 	}
 	if want := `host=db user=reader dbname=app password='p@ss w/\'quote\'\\'`; kv != want {
 		t.Fatalf("key=value:\n got  %s\n want %s", kv, want)
+	}
+}
+
+// TestBoundPasswordOnlyForItsConnectionString: a stored password comes back
+// only for the connection string it was saved with, and a refusal never
+// quotes the stored value, which can be a bare password.
+func TestBoundPasswordOnlyForItsConnectionString(t *testing.T) {
+	const saved = "postgresql://reader@ep-x.neon.tech/fleet?sslmode=require"
+	const password = `Hunter2 "quoted" \ päss`
+	stored, err := BindPassword(saved, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := BoundPassword(stored, saved); err != nil || got != password {
+		t.Fatalf("same connection string: got (%q, %v), want %q", got, err, password)
+	}
+
+	others := []string{
+		"postgresql://reader@evil.example/fleet?sslmode=require", // another server
+		"postgresql://reader@ep-x.neon.tech/fleet",               // TLS requirement dropped
+		"postgresql://reader@ep-x.neon.tech:5433/fleet?sslmode=require",
+	}
+	for _, other := range others {
+		if _, err := BoundPassword(stored, other); !errors.Is(err, ErrPasswordForOtherDSN) {
+			t.Errorf("%s: got %v, want ErrPasswordForOtherDSN", other, err)
+		}
+	}
+
+	unbound := []string{
+		"Hunter2-bare-password", // saved before passwords were bound
+		`{"password": "Hunter2-no-dsn"}`,
+		`{"dsn": "` + saved + `", "password": "Hunter2-extra", "Hunter2-key": 1}`,
+		stored + stored,
+	}
+	for _, value := range unbound {
+		_, err := BoundPassword(value, saved)
+		if !errors.Is(err, ErrPasswordNotBound) {
+			t.Errorf("%q: got %v, want ErrPasswordNotBound", value, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "Hunter2") {
+			t.Errorf("the refusal quotes the stored value: %v", err)
+		}
+	}
+
+	if _, err := BindPassword(saved, "bad \xff byte"); err == nil {
+		t.Error("a password that is not valid UTF-8: want an error, not a changed password")
 	}
 }
 

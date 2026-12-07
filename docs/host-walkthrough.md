@@ -97,7 +97,7 @@ fleet (postgres): Synthetic EV fleet: vehicles, charging sessions, trips
   ok    discovered 3 tables and 14 columns in ...; the catalog describes 3 of the tables and 9 of the columns
 
 Saved "fleet" to /Users/.../.config/querylynx/config.json (no password in it).
-The password is in the macOS keychain, readable only by this querylynx binary.
+The password is in the macOS keychain, readable without a prompt only by this querylynx binary, which sends it only to the server it was saved for.
 ```
 
 If a line says `fail`, nothing was saved: fix the problem and run the command
@@ -223,7 +223,8 @@ keychain. Keep `~/querylynx-demo` if you will repeat the run; otherwise delete i
 | `set QUERYLYNX_TEST_DSN in .env first` | `.env` has no reader connection string. Go back to the [Quickstart](../README.md#2-verify-the-results). |
 | `querylynx connect: want a connection URL such as postgresql://...` | The clipboard did not hold the connection string, usually because something else was copied after the block's copy line ran. Run the whole block in step 3 again, and press Cmd+V only when it asks. |
 | `claude mcp list` shows `✘ Failed to connect` | Run `~/dev/querylynx/bin/querylynx doctor`: it reads the same config file as the host's `querylynx mcp` and checks each connection. If the binary moved, run step 3 again so the registration points to it. |
-| A macOS dialog asks to let `querylynx` use the keychain | The binary was rebuilt after `connect` stored the password. Choose **Always Allow**. After each rebuild, run `~/dev/querylynx/bin/querylynx doctor` once before starting an agent, so the dialog does not appear during a session. |
+| A macOS dialog asks to let `querylynx` use the keychain | Another program, or a rebuilt `querylynx`, is asking for the password. If you rebuilt the binary yourself just now, choose **Always Allow**, then run `~/dev/querylynx/bin/querylynx doctor` once before starting an agent. Otherwise, and whenever an agent session is running, choose **Deny**. |
+| A tool call says `the stored password is not tied to a connection string` or `was saved for a different connection string` | The password was saved by an earlier `querylynx`, or the connection string in the config file has changed since. Run step 3 again. |
 | A tool call says `no password stored` | The password is missing from the keychain. Run step 3 again. |
 | The agent says it has no database tools | Registration happened after the session started. Exit and start the agent again. |
 | The agent asks for a connection string | Do not give it one. Write the question down as a failure, with what the agent tried. |

@@ -184,14 +184,29 @@ func (s *Service) resolveDSN(name string, spec config.Connection) (string, error
 	if err != nil {
 		return "", err
 	}
-	password, err := store.Get(name)
-	// Both are fixed by connecting again: a missing password, and a keychain
-	// connection (configured on a Mac, say) on a system without a keychain.
-	if errors.Is(err, secret.ErrNotFound) || errors.Is(err, secret.ErrUnsupported) {
+	stored, err := store.Get(name)
+	var password string
+	if err == nil {
+		// Send the password only with the connection string it was saved for,
+		// whatever the config file now says.
+		password, err = config.BoundPassword(stored, dsn)
+	}
+	if connectingAgainFixes(err) {
 		return "", fmt.Errorf("%w; run `querylynx connect %s`", err, name)
 	}
 	if err != nil {
 		return "", fmt.Errorf("read the password: %w", err)
 	}
 	return config.WithPassword(dsn, password)
+}
+
+// connectingAgainFixes reports whether running `querylynx connect` again
+// resolves err: a missing password, a keychain connection (configured on a
+// Mac, say) on a system without a keychain, or a password saved for another
+// connection string or before passwords were bound to one.
+func connectingAgainFixes(err error) bool {
+	return errors.Is(err, secret.ErrNotFound) ||
+		errors.Is(err, secret.ErrUnsupported) ||
+		errors.Is(err, config.ErrPasswordNotBound) ||
+		errors.Is(err, config.ErrPasswordForOtherDSN)
 }

@@ -153,6 +153,29 @@ pushed; Windows is compiled only. The README and the host walkthrough now add th
 demo database with `connect`, so no host's settings hold the password. Codex still
 holds the 2026-12-05 registration, password included, until `connect` replaces it.
 
+Later on 2026-12-06 Andrew reran both hosts through `connect`, which replaced the
+Codex registration; neither host's settings now hold environment values. The
+trace shows every answer came through QueryLynx: both hosts called `introspect`
+first and answered both questions correctly (`status = 2`; trips joined to
+vehicles, three rows). Two deviations: Codex ran in the repository folder (that
+session read nothing else; a later one opened with `cat ROADMAP.md README.md`),
+and Claude Code asked both questions in one session, so the second reused the
+schema. The rerun first hit two walkthrough bugs: `$REPO` from step 1 was unset in
+the terminal used for step 3, and copying the step 3 command replaced the
+connection string copied in step 1. Every command now names full paths, and the
+copy runs in the same block as `connect`, right before it asks. Reviewing what
+reaches the model or the maintainer found one gap: the keychain releases the
+password to the `querylynx` binary without a prompt, while the connection string
+comes from the config file, which any program running as the user can edit or
+replace with `--config`; pointed at a server that asks for a clear-text password,
+QueryLynx would have logged in there with it. A stored password is now bound to
+the connection string it was saved with, and the executor refuses any other before
+opening a connection. A test against a fake server that asks for the password in
+clear text shows that it receives the password when the binding matches and is
+never contacted otherwise; removing the check fails that test and two others. A
+new test asserts that host registrations pass no environment values. Passwords
+saved before the binding are refused with a request to run `connect` again.
+
 ## Phase 0 — Finish the Postgres slice (now)
 
 - [x] Add a fixed, disposable fleet fixture with reference SQL and expected
@@ -190,12 +213,11 @@ holds the 2026-12-05 registration, password included, until `connect` replaces i
 **Done when:** another developer can reproduce the run; reference results match;
 execution-control checks pass. SQL execution success alone is not correctness.
 
-**Next action (2026-12-06):** Andrew reruns both hosts with the
-[host walkthrough](docs/host-walkthrough.md), registered by `connect` from
-`~/querylynx-demo`, which also replaces the old Codex registration. Then add the
-second Neon database, `shop` (repair tickets keyed by VIN, its own read-only role,
-a reloadable fixture in the repository), for the multi-database demo; MySQL waits
-until after the 2026-12-10 demo.
+**Next action (2026-12-06):** after the password binding lands, Andrew rebuilds
+the binary and runs `connect fleet` again, since the stored password predates the
+binding. Then add the second Neon database, `shop` (repair tickets keyed by VIN,
+its own read-only role, a reloadable fixture in the repository), for the
+multi-database demo; MySQL waits until after the 2026-12-10 demo.
 
 ## Phase 1 — Local binary in two agents
 
