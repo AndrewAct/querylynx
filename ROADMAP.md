@@ -230,10 +230,13 @@ ID with the connection each used. CI loads the shop into a second database. Both
 tests passed against local PostgreSQL 17.2 and failed when `shop` pointed at the
 fleet database.
 
-**Next action (2026-12-06):** Andrew creates `querylynx_shop` on Neon, runs
-`make test-postgres` with both connection strings, and connects `shop` (README
-Quickstart step 4); then the third walkthrough question in both hosts. MySQL waits
-until after the 2026-12-10 demo.
+The same evening Andrew created `querylynx_shop` on the Neon branch of the fleet
+database, loaded the fixture, and ran `make test-postgres` with both connection
+strings: every test passed against Neon (PostgreSQL 17.12), including
+`TestPostgresShop` and `TestPostgresMCPStdioTwoDatabases`.
+
+**Next action (2026-12-06):** Andrew connects `shop` and asks the third
+walkthrough question in both hosts. MySQL waits until after the 2026-12-10 demo.
 
 ## Phase 1 — Local binary in two agents
 
