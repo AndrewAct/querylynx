@@ -3,6 +3,10 @@
     "fleet": {
       "dsn_env": "QUERYLYNX_TEST_DSN",
       "description": "Synthetic EV fleet: vehicles, charging sessions, trips"
+    },
+    "shop": {
+      "dsn_env": "QUERYLYNX_SHOP_TEST_DSN",
+      "description": "Repair shop: repair tickets by VIN, for fleet vehicles and walk-ins"
     }
   }
 }

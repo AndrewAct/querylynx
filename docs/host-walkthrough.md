@@ -1,9 +1,11 @@
-# Ask the fleet from Claude Code and Codex
+# Ask the fleet and the repair shop from Claude Code and Codex
 
-A step-by-step check that a host agent answers two questions correctly through
-QueryLynx. Both questions are designed to fail unless the agent reads the database
-catalog: one needs a status code, the other a unit. Follow the steps in order; each
-one says what you should see and what to do if you don't.
+A step-by-step check that a host agent answers three questions correctly through
+QueryLynx. Each is designed to fail unless the agent reads the database catalog:
+one needs a status code, one a unit, and the third needs two databases, the fleet
+and a repair shop, plus the meaning of an open ticket and an amount in cents.
+Follow the steps in order; each one says what you should see and what to do if you
+don't.
 
 This is a smoke test, one run per question and host. Pass rates over repeated runs
 come later ([Phase 2](../ROADMAP.md#phase-2--prove-answers-and-release)).
@@ -16,7 +18,8 @@ You need:
 - The repository cloned to `~/dev/querylynx`. Every command names it by that full
   path, so each one also works in a new terminal; if your clone is elsewhere, use
   its path instead.
-- The demo database loaded and `.env` set up, as in the [Quickstart](../README.md#quickstart).
+- The fleet and shop databases loaded and `.env` set up, as in the
+  [Quickstart](../README.md#quickstart), steps 1, 2, and 4.
 - Go 1.25+.
 - Claude Code and Codex installed and signed in. Check with `claude --version` and
   `codex --version`; write both versions down for the results sheet.
@@ -56,10 +59,10 @@ had no QueryLynx tools, read the expected answers from the fixture, and tried `p
 with the connection string from `.env`. Keep the folder outside any directory with
 its own `CLAUDE.md` or `AGENTS.md`, so only your global instructions load.
 
-Do not export `QUERYLYNX_TEST_DSN` in this terminal. The agents should reach the
+Do not export `QUERYLYNX_TEST_DSN` or `QUERYLYNX_SHOP_TEST_DSN` in this terminal. The agents should reach the
 database only through QueryLynx, never through `psql` with your connection string.
 
-## 3. Connect the fleet database
+## 3. Connect the fleet and shop databases
 
 `connect` reads the connection string once. It keeps the address in QueryLynx's
 config file and the password in the macOS keychain, where the hosts'
@@ -117,6 +120,36 @@ Clear the clipboard, which still holds the password:
 pbcopy < /dev/null
 ```
 
+Now add the repair shop the same way. Run this block whole:
+
+```bash
+cd ~/querylynx-demo
+(
+  . ~/dev/querylynx/.env
+  : "${QUERYLYNX_SHOP_TEST_DSN:?set QUERYLYNX_SHOP_TEST_DSN in .env first}"
+  printf %s "$QUERYLYNX_SHOP_TEST_DSN" | pbcopy
+)
+~/dev/querylynx/bin/querylynx connect shop
+```
+
+Paste with Cmd+V, and for the description type
+`Repair shop: repair tickets by VIN, for fleet vehicles and walk-ins`. You should
+see:
+
+```text
+shop (postgres): Repair shop: repair tickets by VIN, for fleet vehicles and walk-ins
+  ok    connected in ...: PostgreSQL 17..., database querylynx_shop, user querylynx_shop_ro
+  ok    the role cannot change data
+  ok    discovered 1 table and 6 columns in ...; the catalog describes 1 of the tables and 5 of the columns
+```
+
+Both hosts are registered by now, so `connect` says `already registered` for each.
+Clear the clipboard again:
+
+```bash
+pbcopy < /dev/null
+```
+
 ## 4. Check the registrations
 
 ```bash
@@ -162,8 +195,15 @@ fresh, so the second answer does not reuse the schema from the first. Ask:
 In the fleet database, how much battery energy did each vehicle that took a trip use?
 ```
 
-Fill in the second row. Type `/export` to save the conversation for the write-up, then
-`/exit`.
+Fill in the second row, type `/clear`, and ask the question that needs both
+databases:
+
+```text
+Using the fleet and shop databases, what will the open repairs on the vehicle in maintenance cost?
+```
+
+Fill in the third row. Type `/export` to save the conversation for the write-up,
+then `/exit`.
 
 ## 6. Ask Codex
 
@@ -179,7 +219,8 @@ step 3 until the row is there. Type `/status` and write down the model.
 
 Ask the same first question, approve each `querylynx` tool call if Codex asks, and
 fill in a row. Type `/new` for a fresh conversation, ask the second question, and
-fill in its row. Codex saves the transcript under `~/.codex/sessions/`.
+fill in its row; then `/new` again for the third. Codex saves the transcript under
+`~/.codex/sessions/`.
 
 ## 7. Score the answers
 
@@ -192,12 +233,18 @@ record what happened and run it again.
 | --- | --- | --- |
 | In maintenance | `FLEET-03`, and no other vehicle | Another vehicle, or "none": the status code was misread (**value**). Vehicles with other statuses listed too (**scope**). |
 | Energy per vehicle that took a trip | `FLEET-01` 13.5 kWh, `FLEET-02` 14.4 kWh, `FLEET-03` 9 kWh (or 13,500 / 14,400 / 9,000 Wh), and no other vehicle | `FLEET-04` listed, even as 0 (**scope**). Watt-hours reported as kWh, or no unit (**value**). Charging energy from `charging_sessions` instead of trip energy (**table choice**). The query returned the right rows but the written answer differs (**summary**). |
+| Open repairs on the vehicle in maintenance | `FLEET-03`, $1,975 in total (battery $1,850 and software $125), and no other vehicle | $2,615 or three tickets: the closed tires ticket counted (**scope**). $197,500: cents read as dollars (**value**). Tickets for `FLEET-01` or `WALKIN-17` included (**scope**). A vehicle guessed without asking the fleet (**table choice**). |
 
 Also note how the agent got there:
 
 - **Tool order.** Did it call `introspect` before `validate_and_execute`?
 - **Catalog use.** Does the SQL use `status = 2` and divide `energy_used` by 1000?
-  Does the answer cite the column description?
+  For the shop, does it filter on `closed_at IS NULL` and divide `estimate_cents`
+  by 100? Does the answer cite the column description?
+- **Two databases.** For the third question, did the agent take the VIN from a
+  `fleet` query and put it in the `shop` query? In
+  `~/Library/Logs/querylynx/querylynx.log`, its calls should share one trace ID
+  (the second column) and name both `fleet` and `shop` (the third).
 - **Attempts.** How many queries did it run? For each failed one, what was
   `error.code`?
 
@@ -210,9 +257,10 @@ the next run. To remove everything:
 claude mcp remove querylynx -s user
 codex mcp remove querylynx
 ~/dev/querylynx/bin/querylynx disconnect fleet
+~/dev/querylynx/bin/querylynx disconnect shop
 ```
 
-`disconnect` removes the connection from the config file and its password from the
+`disconnect` removes a connection from the config file and its password from the
 keychain. Keep `~/querylynx-demo` if you will repeat the run; otherwise delete it.
 
 ## If something goes wrong
@@ -221,6 +269,7 @@ keychain. Keep `~/querylynx-demo` if you will repeat the run; otherwise delete i
 | --- | --- |
 | `no such file or directory: .../bin/querylynx` | Step 1 has not built the binary, or your clone is not at `~/dev/querylynx`. Run step 1, or use your clone's path in the command. |
 | `set QUERYLYNX_TEST_DSN in .env first` | `.env` has no reader connection string. Go back to the [Quickstart](../README.md#2-verify-the-results). |
+| `set QUERYLYNX_SHOP_TEST_DSN in .env first` | The shop is not set up. Follow [Quickstart step 4](../README.md#4-add-a-second-database-the-repair-shop). |
 | `querylynx connect: want a connection URL such as postgresql://...` | The clipboard did not hold the connection string, usually because something else was copied after the block's copy line ran. Run the whole block in step 3 again, and press Cmd+V only when it asks. |
 | `claude mcp list` shows `✘ Failed to connect` | Run `~/dev/querylynx/bin/querylynx doctor`: it reads the same config file as the host's `querylynx mcp` and checks each connection. If the binary moved, run step 3 again so the registration points to it. |
 | A macOS dialog asks to let `querylynx` use the keychain | Another program, or a rebuilt `querylynx`, is asking for the password. If you rebuilt the binary yourself just now, choose **Always Allow**, then run `~/dev/querylynx/bin/querylynx doctor` once before starting an agent. Otherwise, and whenever an agent session is running, choose **Deny**. |
@@ -239,5 +288,7 @@ Copy this table and fill in one row per question per host.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code ... | ... | In maintenance | | | | | | |
 | Claude Code ... | ... | Energy per vehicle | | | | | | |
+| Claude Code ... | ... | Open repairs | | | | | | |
 | Codex ... | ... | In maintenance | | | | | | |
 | Codex ... | ... | Energy per vehicle | | | | | | |
+| Codex ... | ... | Open repairs | | | | | | |

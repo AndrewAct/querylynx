@@ -10,7 +10,7 @@ Ask your database from the AI agent you already use, and get answers you can tru
 
 ## Quickstart
 
-Run seven reference queries against a synthetic EV fleet over HTTP MCP. You'll need Go 1.25+, `psql`, and an empty Postgres database. Use [Neon](https://neon.com/docs/connect/connect-from-any-app) for a hosted demo. An empty local Postgres database works with the same fixture. This check needs no LLM key.
+Run seven reference queries against a synthetic EV fleet over HTTP MCP, then add a repair-shop database for a question that needs both. You'll need Go 1.25+, `psql`, and an empty Postgres database. Use [Neon](https://neon.com/docs/connect/connect-from-any-app) for a hosted demo. An empty local Postgres database works with the same fixture. This check needs no LLM key.
 
 ### 1. Load the sample fleet
 
@@ -107,7 +107,74 @@ Afterwards clear the clipboard with `pbcopy < /dev/null`. For the description, t
 
 `connect` checks the connection before it saves anything: it connects, reports the server and role, warns when the role could change data, and counts how many tables and columns the catalog describes. The fixture's reader role reports `the role cannot change data`. Then it writes the connection without its password to `~/.config/querylynx/config.json`, keeps the password apart ([where passwords go](#where-passwords-go)), and offers to register QueryLynx with Claude Code and Codex ([use it from your agent](#use-it-from-your-agent)). Run the same checks again at any time with `bin/querylynx doctor`.
 
-### 4. Ask in plain English with the optional CLI
+### 4. Add a second database: the repair shop
+
+The repair shop is a separate database with its own read-only role, `querylynx_shop_ro`. Its tickets name vehicles by VIN, so a question such as "what will the open repairs on the vehicle in maintenance cost?" needs both databases: the fleet says which vehicle is in maintenance, and the shop holds that vehicle's tickets. Each database answers only through its own connection.
+
+Create the database on the same Neon branch with the owner URI:
+
+```bash
+(
+  . ./.env
+  psql "$QUERYLYNX_SEED_DSN" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE querylynx_shop'
+)
+```
+
+Set `QUERYLYNX_SHOP_SEED_DSN` in `.env` to the owner URI with `querylynx_shop` in place of the database name in its path, then load the [fixture](internal/executor/testdata/shop.sql) and give the reader a temporary password:
+
+```bash
+(
+  . ./.env
+  psql "$QUERYLYNX_SHOP_SEED_DSN" -X -v ON_ERROR_STOP=1 -f internal/executor/testdata/shop.sql &&
+  temporary_password=$(openssl rand -hex 32) &&
+  printf "ALTER ROLE querylynx_shop_ro PASSWORD '%s';\n" "$temporary_password" |
+    psql "$QUERYLYNX_SHOP_SEED_DSN" -X -v ON_ERROR_STOP=1
+)
+```
+
+As for the fleet reader, reset the password of `querylynx_shop_ro` in the Neon Console under **Roles**. Set `QUERYLYNX_SHOP_TEST_DSN` in `.env` to the connection string for `querylynx_shop_ro` and the database `querylynx_shop`; in the Console's **Connect** dialog, choose that role and database. Its comments define the two traps: a ticket is open while `closed_at` is NULL, and `estimate_cents` is in cents.
+
+To reload the shop after the fixture changes:
+
+```bash
+(
+  . ./.env
+  { echo 'begin;'
+    echo 'drop table public.repair_tickets;'
+    cat internal/executor/testdata/shop.sql
+  } | psql "$QUERYLYNX_SHOP_SEED_DSN" -X -v ON_ERROR_STOP=1
+)
+```
+
+Run the tests with both databases. Besides the fleet checks, they check the shop's reference answers and answer one question from both databases in a single `querylynx mcp` session, recorded under one trace ID:
+
+```bash
+(
+  . ./.env
+  QUERYLYNX_TEST_DSN="$QUERYLYNX_TEST_DSN" QUERYLYNX_SHOP_TEST_DSN="$QUERYLYNX_SHOP_TEST_DSN" make test-postgres
+)
+```
+
+| Ask across both databases | Expected answer |
+| --- | --- |
+| What will the open repairs on the vehicle in maintenance cost? | `FLEET-03`: $1,975.00 over two open tickets, battery $1,850.00 and software $125.00 |
+
+A closed tires ticket for `FLEET-03`, an open ticket for `FLEET-01` (in service), and one for the walk-in `WALKIN-17` are out of scope. Counting the closed ticket gives $2,615.00; reading cents as dollars gives $197,500.
+
+Add the shop under the name `shop`, the same way as the fleet. On macOS:
+
+```bash
+(
+  . ./.env
+  : "${QUERYLYNX_SHOP_TEST_DSN:?set QUERYLYNX_SHOP_TEST_DSN in .env first}"
+  printf %s "$QUERYLYNX_SHOP_TEST_DSN" | pbcopy
+)
+bin/querylynx connect shop
+```
+
+For the description, type `Repair shop: repair tickets by VIN, for fleet vehicles and walk-ins`. The checks should end with `discovered 1 table and 6 columns ...; the catalog describes 1 of the tables and 5 of the columns`. A host that is already registered says so; the shop appears in its next session. Clear the clipboard with `pbcopy < /dev/null`.
+
+### 5. Ask in plain English with the optional CLI
 
 The built-in pipeline uses an Anthropic or OpenAI model to generate SQL. Set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` to prefill the prompt, or enter the key when asked.
 
@@ -190,7 +257,7 @@ Host agent (stdio) or HTTP client or ask CLI → MCP tools → Executor → Post
 
 ```bash
 make check         # build, vet, and unit tests without a database or LLM key
-make test-postgres # stdio and HTTP MCP, execution-control, cancellation, and doctor checks against QUERYLYNX_TEST_DSN
+make test-postgres # stdio and HTTP MCP, execution-control, cancellation, and doctor checks against QUERYLYNX_TEST_DSN; with QUERYLYNX_SHOP_TEST_DSN, also the shop and two-database checks
 make binary        # build bin/querylynx
 CGO_ENABLED=0 make check  # build as on Linux, without the macOS keychain: connect uses the password file
 ```

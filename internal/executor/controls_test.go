@@ -81,16 +81,21 @@ func TestPostgresExecutionControls(t *testing.T) {
 	}
 }
 
-// connID names the fixture in the test configuration. The connection string
-// comes from QUERYLYNX_TEST_DSN through dsn_env, as it would for a user.
-const connID = "fleet"
+// connID and shopConnID name the fixtures in the test configuration. Their
+// connection strings come from QUERYLYNX_TEST_DSN and QUERYLYNX_SHOP_TEST_DSN
+// through dsn_env, as they would for a user.
+const (
+	connID     = "fleet"
+	shopConnID = "shop"
+)
 
-// dialExecutor serves the fixture connection over Streamable HTTP, the
+// dialExecutor serves the fixture connections over Streamable HTTP, the
 // transport of `querylynx serve`, and returns a client connected to it.
 func dialExecutor(ctx context.Context, t *testing.T, policy connector.ExecutionPolicy) *executorclient.Client {
 	t.Helper()
 	cfg := config.Config{Connections: map[string]config.Connection{
-		connID: {DSNEnv: "QUERYLYNX_TEST_DSN", Description: "fleet fixture"},
+		connID:     {DSNEnv: "QUERYLYNX_TEST_DSN", Description: "fleet fixture"},
+		shopConnID: {DSNEnv: "QUERYLYNX_SHOP_TEST_DSN", Description: "repair shop fixture"},
 	}}
 	svc := executor.NewService(policy, cfg)
 	t.Cleanup(func() { _ = svc.Close() })

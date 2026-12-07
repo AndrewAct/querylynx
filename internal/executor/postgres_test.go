@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"querylynx/internal/connector"
+	"querylynx/internal/executorclient"
 )
 
 func TestPostgresFleet(t *testing.T) {
@@ -55,12 +56,7 @@ func TestPostgresFleet(t *testing.T) {
 		}
 	}
 
-	tests := []struct {
-		name    string
-		query   string
-		columns []string
-		rows    string
-	}{
+	checkReferenceQueries(ctx, t, client, connID, []referenceQuery{
 		{
 			name:    "vehicles per model",
 			query:   `SELECT model, count(*) AS vehicles FROM vehicles GROUP BY model ORDER BY model`,
@@ -145,10 +141,88 @@ func TestPostgresFleet(t *testing.T) {
 			columns: []string{"read_only", "timeout_set", "client_check_set"},
 			rows:    `[["on",true,true]]`,
 		},
+	})
+}
+
+// TestPostgresShop checks the repair-shop fixture, the second database of the
+// multi-database demo: its catalog comments reach the client, and reference
+// queries that depend on them return exact results.
+func TestPostgresShop(t *testing.T) {
+	if os.Getenv("QUERYLYNX_SHOP_TEST_DSN") == "" {
+		t.Skip("QUERYLYNX_SHOP_TEST_DSN is unset; see the README quickstart")
 	}
-	for _, tt := range tests {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	client := dialExecutor(ctx, t, connector.ExecutionPolicy{})
+
+	schema, err := client.Introspect(ctx, shopConnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int64{}
+	for _, table := range schema.Tables {
+		counts[table.Name] = table.RowCount
+	}
+	if want := map[string]int64{"repair_tickets": 7}; !reflect.DeepEqual(counts, want) {
+		t.Fatalf("discovered table counts %v, want %v", counts, want)
+	}
+	descriptions := map[string]string{}
+	for _, column := range schema.Tables[0].Columns {
+		descriptions[column.Name] = column.Description
+	}
+	for column, want := range map[string]string{
+		"closed_at":      "When the repair was finished; NULL while the ticket is open.",
+		"estimate_cents": "Estimated repair cost, in US cents; divide by 100 for dollars.",
+		"id":             "",
+	} {
+		if got := descriptions[column]; got != want {
+			t.Errorf("description of repair_tickets.%s = %q, want %q", column, got, want)
+		}
+	}
+
+	checkReferenceQueries(ctx, t, client, shopConnID, []referenceQuery{
+		{
+			// Needs both comments: an open ticket has no closed_at, and the
+			// estimate is in cents. The walk-in customer is in scope here.
+			name: "open repair cost per vehicle in dollars",
+			query: `SELECT vin, count(*) AS tickets, sum(estimate_cents) / 100.0 AS estimate_usd
+				FROM repair_tickets WHERE closed_at IS NULL GROUP BY vin ORDER BY vin`,
+			columns: []string{"vin", "tickets", "estimate_usd"},
+			rows:    `[["FLEET-01",1,420],["FLEET-03",2,1975],["WALKIN-17",1,380]]`,
+		},
+		{
+			// The demo answer, once the fleet has named FLEET-03. Counting its
+			// closed tires ticket would give 2615.
+			name: "open repair cost for the vehicle in maintenance",
+			query: `SELECT count(*) AS tickets, sum(estimate_cents) / 100.0 AS estimate_usd
+				FROM repair_tickets WHERE vin = 'FLEET-03' AND closed_at IS NULL`,
+			columns: []string{"tickets", "estimate_usd"},
+			rows:    `[[2,1975]]`,
+		},
+		{
+			name:    "count of a nullable column skips open tickets",
+			query:   `SELECT count(*) AS tickets, count(closed_at) AS closed FROM repair_tickets`,
+			columns: []string{"tickets", "closed"},
+			rows:    `[[7,3]]`,
+		},
+	})
+}
+
+// referenceQuery is SQL with its exact expected columns and rows (as JSON).
+type referenceQuery struct {
+	name    string
+	query   string
+	columns []string
+	rows    string
+}
+
+// checkReferenceQueries runs each query on a connection, one subtest each, and
+// compares columns and rows exactly.
+func checkReferenceQueries(ctx context.Context, t *testing.T, client *executorclient.Client, connection string, queries []referenceQuery) {
+	t.Helper()
+	for _, tt := range queries {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := client.ValidateAndExecute(ctx, connID, tt.query)
+			result, err := client.ValidateAndExecute(ctx, connection, tt.query)
 			if err != nil {
 				t.Fatal(err)
 			}

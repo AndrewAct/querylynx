@@ -210,6 +210,131 @@ func TestPostgresMCPStdio(t *testing.T) {
 	s.stop(t)
 }
 
+// TestPostgresMCPStdioTwoDatabases answers one question from two databases the
+// way a host agent does: the fleet says which vehicle is in maintenance, and the
+// shop, a separate database with its own reader, holds that vehicle's open
+// repair tickets. Each call must reach its own database, and the trace must
+// record all of them under one trace ID with the connection each one used.
+func TestPostgresMCPStdioTwoDatabases(t *testing.T) {
+	for _, env := range []string{"QUERYLYNX_TEST_DSN", "QUERYLYNX_SHOP_TEST_DSN"} {
+		if os.Getenv(env) == "" {
+			t.Skip(env + " is unset; see the README quickstart")
+		}
+	}
+	s := startMCP(t, `{"connections": {
+		"fleet": {"dsn_env": "QUERYLYNX_TEST_DSN", "description": "fleet fixture"},
+		"shop": {"dsn_env": "QUERYLYNX_SHOP_TEST_DSN", "description": "repair shop fixture"}
+	}}`)
+
+	// The host learns both connections from the tool descriptions.
+	var listed struct {
+		Tools []struct{ Description string } `json:"tools"`
+	}
+	mustDecode(t, s.call(t, "tools/list", map[string]any{}).Result, &listed)
+	for _, tool := range listed.Tools {
+		for _, connection := range []string{`"fleet" (postgres: fleet fixture)`, `"shop" (postgres: repair shop fixture)`} {
+			if !strings.Contains(tool.Description, connection) {
+				t.Errorf("tool description does not list %s: %s", connection, tool.Description)
+			}
+		}
+	}
+
+	const question = "What will the open repairs on the vehicle in maintenance cost?"
+	introspect := s.toolCall(t, "introspect", map[string]any{"connection": "shop", "question": question})
+	var discovered struct {
+		TraceID string `json:"trace_id"`
+		Schema  struct {
+			DatabaseName string
+			Tables       []struct{ Name string }
+		} `json:"schema"`
+	}
+	mustDecode(t, introspect.StructuredContent, &discovered)
+	if introspect.IsError || discovered.Schema.DatabaseName != "querylynx_shop" ||
+		len(discovered.Schema.Tables) != 1 || discovered.Schema.Tables[0].Name != "repair_tickets" {
+		t.Fatalf("shop introspect: isError=%v schema=%+v, want only repair_tickets in querylynx_shop", introspect.IsError, discovered.Schema)
+	}
+	// Both traps are defined only by catalog comments.
+	for _, comment := range []string{"NULL while the ticket is open", "in US cents"} {
+		if !strings.Contains(introspect.text(), comment) {
+			t.Errorf("shop introspect lacks the comment %q", comment)
+		}
+	}
+	traceID := discovered.TraceID
+
+	// query runs SQL for the question and returns the rows as JSON.
+	query := func(connection, sql string) string {
+		t.Helper()
+		res := s.toolCall(t, "validate_and_execute", map[string]any{"connection": connection, "query": sql, "trace_id": traceID})
+		if res.IsError {
+			t.Fatalf("%s: %s", connection, res.text())
+		}
+		var out struct {
+			Result struct{ Rows [][]any } `json:"result"`
+		}
+		mustDecode(t, res.StructuredContent, &out)
+		rows, err := json.Marshal(out.Result.Rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(rows)
+	}
+
+	if got := query("fleet", "SELECT vin FROM vehicles WHERE status = 2"); got != `[["FLEET-03"]]` {
+		t.Fatalf("vehicle in maintenance: %s", got)
+	}
+	// The VIN found in the fleet filters the shop. Closed tickets, other fleet
+	// vehicles, and walk-in customers are out of scope.
+	openTickets := `SELECT category, estimate_cents / 100.0 AS estimate_usd FROM repair_tickets
+		WHERE vin = 'FLEET-03' AND closed_at IS NULL ORDER BY id`
+	if got := query("shop", openTickets); got != `[["battery",1850],["software",125]]` {
+		t.Errorf("open tickets for FLEET-03: %s", got)
+	}
+
+	// The shop connection is a different database: the fleet's table is not there.
+	wrongDatabase := s.toolCall(t, "validate_and_execute", map[string]any{
+		"connection": "shop", "query": "SELECT vin FROM vehicles", "trace_id": traceID,
+	})
+	if !wrongDatabase.IsError || !strings.Contains(wrongDatabase.text(), "vehicles") {
+		t.Errorf("fleet table through the shop connection: isError=%v text=%q, want an error", wrongDatabase.IsError, wrongDatabase.text())
+	}
+	s.stop(t)
+
+	var connections []string
+	for _, event := range readTraceEvents(t, s.logDir) {
+		if event.TraceID != traceID {
+			t.Errorf("event %s on %s has trace ID %q, want %q", event.Tool, event.Connection, event.TraceID, traceID)
+		}
+		connections = append(connections, event.Connection)
+	}
+	if want := []string{"shop", "fleet", "shop", "shop"}; !slices.Equal(connections, want) {
+		t.Errorf("traced connections %v, want %v", connections, want)
+	}
+}
+
+// readTraceEvents decodes every event in a session's daily JSONL trace files.
+func readTraceEvents(t *testing.T, logDir string) []trace.Event {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(logDir, "traces", "*.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []trace.Event
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+			var event trace.Event
+			if err := json.Unmarshal([]byte(line), &event); err != nil {
+				t.Fatalf("trace line %q: %v", line, err)
+			}
+			events = append(events, event)
+		}
+	}
+	return events
+}
+
 // stdioSession is a `querylynx mcp` child process. Every stdout line it reads
 // must parse as a JSON-RPC 2.0 message.
 type stdioSession struct {

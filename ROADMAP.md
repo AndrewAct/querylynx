@@ -213,11 +213,27 @@ saved before the binding are refused with a request to run `connect` again.
 **Done when:** another developer can reproduce the run; reference results match;
 execution-control checks pass. SQL execution success alone is not correctness.
 
-**Next action (2026-12-06):** after the password binding lands, Andrew rebuilds
-the binary and runs `connect fleet` again, since the stored password predates the
-binding. Then add the second Neon database, `shop` (repair tickets keyed by VIN,
-its own read-only role, a reloadable fixture in the repository), for the
-multi-database demo; MySQL waits until after the 2026-12-10 demo.
+Later on 2026-12-06, Andrew rebuilt the binary and ran `connect fleet` again:
+the keychain item was replaced with a bound password and `doctor` passed. The
+second database for the multi-database demo landed in the repository:
+[`shop.sql`](internal/executor/testdata/shop.sql) loads `repair_tickets` (keyed by
+VIN, no reference to the fleet) into its own database, `querylynx_shop`, with its
+own reader, `querylynx_shop_ro`. Its comments define two traps: an open ticket has
+a NULL `closed_at`, and `estimate_cents` is in cents. The demo question, "what will
+the open repairs on the vehicle in maintenance cost?", has one right answer,
+`FLEET-03` at $1,975.00; a closed ticket, an in-service vehicle's open ticket, and
+a walk-in's are out of scope. `TestPostgresShop` checks the catalog comments and
+reference answers; `TestPostgresMCPStdioTwoDatabases` serves both databases from
+one `querylynx mcp`, takes the VIN from `fleet` into the `shop` filter, checks
+that `shop` cannot see the fleet's tables, and requires all calls under one trace
+ID with the connection each used. CI loads the shop into a second database. Both
+tests passed against local PostgreSQL 17.2 and failed when `shop` pointed at the
+fleet database.
+
+**Next action (2026-12-06):** Andrew creates `querylynx_shop` on Neon, runs
+`make test-postgres` with both connection strings, and connects `shop` (README
+Quickstart step 4); then the third walkthrough question in both hosts. MySQL waits
+until after the 2026-12-10 demo.
 
 ## Phase 1 — Local binary in two agents
 

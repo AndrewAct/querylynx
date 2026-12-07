@@ -44,9 +44,10 @@ acceptance criteria. Read `README.md` for the existing runnable workflow.
   session so a killed client cannot leave a query running.
 - Prove result correctness and execution controls with focused tests alongside
   features. Distinguish implemented code, live validation, and client verification.
-- Use the same fixed fleet fixture in the Neon demo and disposable Postgres CI.
-  Compare generated SQL results with reference answers. Honor ordering and ties
-  where the question requires them, and keep generated SQL in the trace for diagnosis.
+- Use the same fixed fixtures (fleet, and the repair shop in its own database) in
+  the Neon demo and disposable Postgres CI. Compare generated SQL results with
+  reference answers. Honor ordering and ties where the question requires them,
+  and keep generated SQL in the trace for diagnosis.
 - Score answers strictly against the question's stated scope: an extra row the
   question excludes fails even when its value is 0. A false pass costs more than a
   false fail; prefer no data to wrong data. Classify failures (scope, value, table
