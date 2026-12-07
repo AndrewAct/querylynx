@@ -235,8 +235,22 @@ database, loaded the fixture, and ran `make test-postgres` with both connection
 strings: every test passed against Neon (PostgreSQL 17.12), including
 `TestPostgresShop` and `TestPostgresMCPStdioTwoDatabases`.
 
-**Next action (2026-12-06):** Andrew connects `shop` and asks the third
-walkthrough question in both hosts. MySQL waits until after the 2026-12-10 demo.
+Andrew then connected `shop` and asked the third walkthrough question in both
+hosts from `~/querylynx-demo`, with descriptions left empty for both connections.
+Claude Code (v2.1.337, Opus 5.5, trace `cc7fa3`) and Codex (gpt-6.2-sol, trace
+`fbf917`) each made four QueryLynx calls and nothing else (fleet, shop, fleet,
+shop under one trace ID), carried `FLEET-03` from the fleet into the shop filter,
+and answered $1,975.00 (battery $1,850, software $125): both pass. Codex filtered
+`closed_at IS NULL` and divided by 100 in SQL; Claude Code, in both of its runs,
+fetched all three tickets and dropped the closed one in its answer, which holds
+only while results are small; count this in the Phase 2 repeated runs. Two
+earlier runs started in the repository do not count: Codex first ran `cat
+ROADMAP.md README.md`, which contain the answer. The rebuilt binary asked once
+for the keychain item `fleet`, saved by the earlier build; `shop`, saved by the
+rebuilt binary, did not ask.
+
+**Next action:** add descriptions to `fleet` and `shop` (rerun `connect`) and
+rehearse the demo for 2026-12-10. MySQL waits until after the demo.
 
 ## Phase 1 — Local binary in two agents
 
