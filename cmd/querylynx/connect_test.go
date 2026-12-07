@@ -153,4 +153,24 @@ To remove this server, run: claude mcp remove querylynx -s local`
 	if reg != want {
 		t.Fatalf("got %+v\nwant %+v", reg, want)
 	}
+
+	// Claude Code 2026-12 prints the header with nothing under it when the
+	// registration has no environment values.
+	empty := `querylynx:
+  Scope: User config (available in all your projects)
+  Status: ✔ Connected
+  Type: stdio
+  Command: /Users/me/querylynx/bin/querylynx
+  Args: mcp
+  Environment:
+
+To remove this server, run: claude mcp remove querylynx -s user`
+	reg, err = parseClaudeGet(empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = registration{scope: "user", command: "/Users/me/querylynx/bin/querylynx", args: "mcp"}
+	if reg != want {
+		t.Fatalf("empty Environment section:\ngot  %+v\nwant %+v", reg, want)
+	}
 }

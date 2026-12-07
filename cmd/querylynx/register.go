@@ -162,10 +162,21 @@ func inspectClaude(binary string) (registration, bool, error) {
 }
 
 // parseClaudeGet keeps the scope, command, and arguments from `claude mcp get`
-// output, and only whether an Environment section exists, never its values.
+// output, and only whether its Environment section lists any values, never the
+// values. Claude Code prints the Environment header even when it is empty.
 func parseClaudeGet(out string) (registration, error) {
 	var reg registration
+	inEnvironment := false
 	for _, line := range strings.Split(out, "\n") {
+		if inEnvironment {
+			// One NAME=value line per variable; a blank line ends the section.
+			if strings.TrimSpace(line) == "" {
+				inEnvironment = false
+			} else {
+				reg.hasEnv = true
+			}
+			continue
+		}
 		key, value, ok := strings.Cut(strings.TrimSpace(line), ":")
 		if !ok {
 			continue
@@ -180,7 +191,7 @@ func parseClaudeGet(out string) (registration, error) {
 		case "Args":
 			reg.args = value
 		case "Environment":
-			reg.hasEnv = true
+			inEnvironment = true
 		}
 	}
 	if reg.command == "" {
