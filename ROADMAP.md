@@ -262,10 +262,13 @@ text, under a lock, so concurrent calls with the same question share one ID.
 `TestTraceJoinsOneQuestionAcrossDatabases` replays the rehearsal and failed with
 two IDs before the change. Clicking Always Allow on a keychain prompt for
 `security` adds it to the item's ACL; rerunning `connect` replaces the item and
-resets the ACL.
+resets the ACL. Both description typos that day came from `connect` making
+Andrew paste the connection string again just to change a description, with the
+old description quoted inside the prompt. `connect --description TEXT NAME` now
+changes only the description, and the prompt shows the current one on its own line.
 
-**Next action:** rerun the third question in Claude Code to confirm one trace ID,
-then add `connect --description`. MySQL waits until after the demo.
+**Next action:** rerun the third question in Claude Code to confirm one trace ID.
+MySQL waits until after the demo.
 
 ## Phase 1 — Local binary in two agents
 

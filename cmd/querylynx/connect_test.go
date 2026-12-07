@@ -174,3 +174,70 @@ To remove this server, run: claude mcp remove querylynx -s user`
 		t.Fatalf("empty Environment section:\ngot  %+v\nwant %+v", reg, want)
 	}
 }
+
+// TestConnectDescriptionChangesOnlyTheDescription: --description edits one
+// connection's description without a connection string; the DSN, the password
+// store, and every other connection stay as they were.
+func TestConnectDescriptionChangesOnlyTheDescription(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	shop := config.Connection{DSN: "postgresql://reader@db/shop", PasswordFrom: config.PasswordFromKeychain, Description: "Repair shop"}
+	fleet := config.Connection{DSN: "postgresql://reader@db/fleet", Description: "EV fleet"}
+	cfg := config.Config{Path: path, Connections: map[string]config.Connection{"shop": shop, "fleet": fleet}}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	connectionNamed := func(name string) config.Connection {
+		t.Helper()
+		loaded, err := config.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return loaded.Connections[name]
+	}
+
+	if code := runConnect([]string{"--config", path, "--description", " Repair tickets by VIN \n", "shop"}); code != 0 {
+		t.Fatalf("exit code %d", code)
+	}
+	want := shop
+	want.Description = "Repair tickets by VIN"
+	if got := connectionNamed("shop"); got != want {
+		t.Errorf("shop: got %+v, want %+v", got, want)
+	}
+	if got := connectionNamed("fleet"); got != fleet {
+		t.Errorf("fleet changed: %+v", got)
+	}
+
+	if code := runConnect([]string{"--config", path, "--description", "", "shop"}); code != 0 {
+		t.Fatalf("clearing: exit code %d", code)
+	}
+	if got := connectionNamed("shop").Description; got != "" {
+		t.Errorf(`--description "" left %q`, got)
+	}
+
+	if code := runConnect([]string{"--config", path, "--description", "x", "nope"}); code != 1 {
+		t.Errorf("unknown connection: exit code %d, want 1", code)
+	}
+	if code := runConnect([]string{"--config", path, "--description", "x", "--password-store", "file", "shop"}); code != 2 {
+		t.Errorf("--password-store with --description: exit code %d, want 2", code)
+	}
+}
+
+// TestConnectShowsTheCurrentDescriptionOnItsOwnLine: the description to keep
+// is not inside the prompt, so copying it cannot pick up the prompt's words.
+func TestConnectShowsTheCurrentDescriptionOnItsOwnLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	cfg := config.Config{Path: path, Connections: map[string]config.Connection{
+		"shop": {DSN: "postgresql://reader@127.0.0.1:1/shop", Description: "Repair shop: tickets by VIN"},
+	}}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	stores, _ := memoryStores(config.PasswordFromFile)
+	p, out := scriptedPrompter("postgresql://reader:Secret1@127.0.0.1:1/shop?connect_timeout=2", "")
+
+	_ = connect(context.Background(), p, path, "shop", stores) // the check fails: nothing listens on port 1
+
+	if !strings.Contains(out.String(), "\n  Repair shop: tickets by VIN\nNew description: ") {
+		t.Errorf("current description not on its own line before the prompt:\n%s", out)
+	}
+}

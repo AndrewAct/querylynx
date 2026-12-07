@@ -43,6 +43,8 @@ Usage:
                                                   add or replace a database connection; the
                                                   password goes to the OS keychain, or to
                                                   an owner-only file where there is none
+  querylynx connect [--config PATH] --description TEXT NAME
+                                                  change only a connection's description
   querylynx disconnect [--config PATH] NAME       remove a connection and its stored password
   querylynx mcp    [--config PATH]                 serve MCP over stdio (launched by a host agent)
   querylynx serve  [--config PATH] [--addr ADDR]   serve MCP over Streamable HTTP

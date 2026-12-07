@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -72,17 +73,36 @@ func (p *prompter) confirm(question string, defaultYes bool) (bool, error) {
 // runConnect adds or replaces one connection: the password goes to a password
 // store (the OS keychain, else the QueryLynx password file), the rest of the
 // connection string to the config file. Nothing is saved until the connection works.
+// With --description it only changes an existing connection's description.
 func runConnect(args []string) int {
 	fs, configPath := newFlags("connect")
 	storeFlag := fs.String("password-store", "", `where to keep the password: "keychain" (the default where available) or "file" (an owner-only file)`)
 	noRegister := fs.Bool("no-register", false, "do not offer to register QueryLynx with Claude Code or Codex")
+	description := fs.String("description", "", "change only the description of an existing connection, without its connection string")
 	if fs.Parse(args) != nil {
 		return 2
 	}
 	if fs.NArg() != 1 || !config.ValidName(fs.Arg(0)) {
 		fmt.Fprintln(os.Stderr, "usage: querylynx connect [--config PATH] [--password-store keychain|file] [--no-register] NAME  (NAME: lowercase letters, digits, '-' and '_')")
+		fmt.Fprintln(os.Stderr, `       querylynx connect [--config PATH] --description TEXT NAME`)
 		return 2
 	}
+
+	// Changing a description needs no connection string, so it skips the paste,
+	// the check, and the registration offer. A flag that only matters when
+	// saving a password would be silently ignored, so it is refused instead.
+	if flagWasSet(fs, "description") {
+		if *storeFlag != "" {
+			fmt.Fprintln(os.Stderr, "querylynx connect: --password-store needs the connection string; run connect without --description")
+			return 2
+		}
+		if err := describe(os.Stdout, *configPath, fs.Arg(0), *description); err != nil {
+			fmt.Fprintf(os.Stderr, "querylynx connect: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+
 	saveTo, err := choosePasswordStore(*storeFlag)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "querylynx connect: %v\n", err)
@@ -156,10 +176,13 @@ func connect(ctx context.Context, p *prompter, configPath, name string, stores p
 			return err
 		}
 	}
+	// The current description gets a line of its own: inside the prompt it was
+	// easy to copy together with the prompt's words.
 	description := cfg.Connections[name].Description
 	question := "Describe this database for the agent (optional): "
 	if description != "" {
-		question = fmt.Sprintf("Describe this database for the agent (Enter keeps %q): ", description)
+		fmt.Fprintf(p.out, "Current description (press Enter to keep it):\n  %s\n", description)
+		question = "New description: "
 	}
 	if answer, err := p.line(question); err != nil {
 		return err
@@ -226,6 +249,42 @@ func connect(ctx context.Context, p *prompter, configPath, name string, stores p
 		forgetPassword(p.out, stores, previous.PasswordFrom, name)
 	}
 	return nil
+}
+
+// describe changes only the description of an existing connection. Hosts read
+// descriptions when they start querylynx, so a running session keeps the old one.
+func describe(out io.Writer, configPath, name, description string) error {
+	path, err := resolveConfigPath(configPath)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.LoadForEdit(path)
+	if err != nil {
+		return err
+	}
+	conn, ok := cfg.Connections[name]
+	if !ok {
+		return fmt.Errorf("no connection %q in %s; to add it, run: querylynx connect %s", name, path, name)
+	}
+	conn.Description = strings.TrimSpace(description)
+	cfg.Connections[name] = conn
+	if err := cfg.Save(); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Updated the description of %q in %s; its connection string and password are unchanged.\n", name, path)
+	fmt.Fprintln(out, "Agents see it in their next session.")
+	return nil
+}
+
+// flagWasSet reports whether the command line set the flag, even to "".
+func flagWasSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			set = true
+		}
+	})
+	return set
 }
 
 // savePassword stores the connection's password, bound to its connection

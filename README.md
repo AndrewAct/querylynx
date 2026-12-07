@@ -233,7 +233,7 @@ QueryLynx cannot stop a program that runs as you from reading what you can read:
 - `dsn` is a connection string without a password; QueryLynx refuses one that contains a password.
 - `password_from` names the store that holds the password under the connection name: `keychain` or `file`. Without it, Postgres authenticates through `~/.pgpass`, `PGPASSWORD`, or the server's own rules.
 - `dsn_env` names an environment variable that holds the whole connection string, for CI and scripts. Whatever launches `querylynx` needs that variable, so a host registration that sets it stores the password in the host's settings. The tests use [config.example.json](config.example.json), which reads `QUERYLYNX_TEST_DSN`.
-- `description` appears in the tool descriptions, so the agent knows which connection to use.
+- `description` appears in the tool descriptions, so the agent knows which connection to use. To change it without pasting the connection string again, run `querylynx connect --description "..." NAME`; agents see it in their next session.
 
 Use a read-only role; `connect` and `doctor` tell you whether yours is.
 
