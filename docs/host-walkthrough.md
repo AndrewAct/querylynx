@@ -36,25 +36,12 @@ the read-only role and every QueryLynx limit. So, for every question:
   outside the folder without asking; in one trial without QueryLynx it read the
   fixture and README from the repository and answered from the seed data.
 
-## 1. Build, and copy the reader connection string
+## 1. Build
 
 ```bash
 cd ~/dev/querylynx
 make binary
 ```
-
-Copy the reader connection string to the clipboard without showing it; you paste
-it in step 3:
-
-```bash
-(
-  . ~/dev/querylynx/.env
-  : "${QUERYLYNX_TEST_DSN:?set QUERYLYNX_TEST_DSN in .env first}"
-  printf %s "$QUERYLYNX_TEST_DSN" | pbcopy
-)
-```
-
-Copy it again right before step 3 if you copied anything else in between.
 
 ## 2. Make an empty folder for the agents
 
@@ -74,8 +61,22 @@ database only through QueryLynx, never through `psql` with your connection strin
 
 ## 3. Connect the fleet database
 
+`connect` reads the connection string once. It keeps the address in QueryLynx's
+config file and the password in the macOS keychain, where the hosts'
+`querylynx mcp` finds them; the hosts never read `.env`.
+
+Run this block whole. It copies the reader connection string from `.env` to the
+clipboard without showing it, then starts `connect`. Copying a command from this
+page replaces the clipboard, so the connection string is copied last, right
+before `connect` asks for it:
+
 ```bash
 cd ~/querylynx-demo
+(
+  . ~/dev/querylynx/.env
+  : "${QUERYLYNX_TEST_DSN:?set QUERYLYNX_TEST_DSN in .env first}"
+  printf %s "$QUERYLYNX_TEST_DSN" | pbcopy
+)
 ~/dev/querylynx/bin/querylynx connect fleet
 ```
 
@@ -220,7 +221,7 @@ keychain. Keep `~/querylynx-demo` if you will repeat the run; otherwise delete i
 | --- | --- |
 | `no such file or directory: .../bin/querylynx` | Step 1 has not built the binary, or your clone is not at `~/dev/querylynx`. Run step 1, or use your clone's path in the command. |
 | `set QUERYLYNX_TEST_DSN in .env first` | `.env` has no reader connection string. Go back to the [Quickstart](../README.md#2-verify-the-results). |
-| `querylynx connect: want a connection URL such as postgresql://...` | The clipboard did not hold the connection string. Run the copy command in step 1 again, then step 3. |
+| `querylynx connect: want a connection URL such as postgresql://...` | The clipboard did not hold the connection string, usually because something else was copied after the block's copy line ran. Run the whole block in step 3 again, and press Cmd+V only when it asks. |
 | `claude mcp list` shows `✘ Failed to connect` | Run `~/dev/querylynx/bin/querylynx doctor`: it reads the same config file as the host's `querylynx mcp` and checks each connection. If the binary moved, run step 3 again so the registration points to it. |
 | A macOS dialog asks to let `querylynx` use the keychain | The binary was rebuilt after `connect` stored the password. Choose **Always Allow**. After each rebuild, run `~/dev/querylynx/bin/querylynx doctor` once before starting an agent, so the dialog does not appear during a session. |
 | A tool call says `no password stored` | The password is missing from the keychain. Run step 3 again. |

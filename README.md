@@ -92,7 +92,18 @@ make binary
 bin/querylynx connect fleet
 ```
 
-When asked, paste the reader connection string, `QUERYLYNX_TEST_DSN` from `.env`; the prompt does not show it. On macOS you can copy it without displaying it: run `(. ./.env && printf %s "$QUERYLYNX_TEST_DSN" | pbcopy)`, paste, and afterwards clear the clipboard with `pbcopy < /dev/null`. For the description, type `Synthetic EV fleet: vehicles, charging sessions, trips`; agents read it in the tool descriptions.
+When asked, paste the reader connection string, `QUERYLYNX_TEST_DSN` from `.env`; the prompt does not show it. On macOS, this block copies it without displaying it and then starts `connect`. The copy runs last, right before `connect` asks, because copying the commands from this page replaces the clipboard:
+
+```bash
+(
+  . ./.env
+  : "${QUERYLYNX_TEST_DSN:?set QUERYLYNX_TEST_DSN in .env first}"
+  printf %s "$QUERYLYNX_TEST_DSN" | pbcopy
+)
+bin/querylynx connect fleet
+```
+
+Afterwards clear the clipboard with `pbcopy < /dev/null`. For the description, type `Synthetic EV fleet: vehicles, charging sessions, trips`; agents read it in the tool descriptions.
 
 `connect` checks the connection before it saves anything: it connects, reports the server and role, warns when the role could change data, and counts how many tables and columns the catalog describes. The fixture's reader role reports `the role cannot change data`. Then it writes the connection without its password to `~/.config/querylynx/config.json`, keeps the password apart ([where passwords go](#where-passwords-go)), and offers to register QueryLynx with Claude Code and Codex ([use it from your agent](#use-it-from-your-agent)). Run the same checks again at any time with `bin/querylynx doctor`.
 
