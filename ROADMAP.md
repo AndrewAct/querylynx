@@ -267,7 +267,14 @@ Andrew paste the connection string again just to change a description, with the
 old description quoted inside the prompt. `connect --description TEXT NAME` now
 changes only the description, and the prompt shows the current one on its own line.
 
-**Next action:** rerun the third question in Claude Code to confirm one trace ID.
+Rerun with the rebuilt binary in a new Claude Code session: four calls (fleet,
+shop, fleet, shop), all under trace `5049d3`, answer $1,975.00 with `FLEET-01`
+flagged again. The two introspects ran one after the other, both carrying the
+question; the trace does not record whether the host also sent the trace ID, so
+the live run agrees with the fix and the test is what proves it. Claude Code
+again fetched all seven shop tickets and filtered in its answer.
+
+**Next action:** before the 2026-12-10 demo, warm Neon with `querylynx doctor`.
 MySQL waits until after the demo.
 
 ## Phase 1 — Local binary in two agents
