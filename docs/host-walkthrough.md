@@ -71,7 +71,8 @@ config file and the password in the macOS keychain, where the hosts'
 Run this block whole. It copies the reader connection string from `.env` to the
 clipboard without showing it, then starts `connect`. Copying a command from this
 page replaces the clipboard, so the connection string is copied last, right
-before `connect` asks for it:
+before `connect` asks for it. If `.env` lacks the value or the copy fails,
+`connect` does not start, so you never paste whatever the clipboard held before:
 
 ```bash
 cd ~/querylynx-demo
@@ -79,8 +80,7 @@ cd ~/querylynx-demo
   . ~/dev/querylynx/.env
   : "${QUERYLYNX_TEST_DSN:?set QUERYLYNX_TEST_DSN in .env first}"
   printf %s "$QUERYLYNX_TEST_DSN" | pbcopy
-)
-~/dev/querylynx/bin/querylynx connect fleet
+) && ~/dev/querylynx/bin/querylynx connect fleet
 ```
 
 Answer its two questions:
@@ -128,8 +128,7 @@ cd ~/querylynx-demo
   . ~/dev/querylynx/.env
   : "${QUERYLYNX_SHOP_TEST_DSN:?set QUERYLYNX_SHOP_TEST_DSN in .env first}"
   printf %s "$QUERYLYNX_SHOP_TEST_DSN" | pbcopy
-)
-~/dev/querylynx/bin/querylynx connect shop
+) && ~/dev/querylynx/bin/querylynx connect shop
 ```
 
 Paste with Cmd+V, and for the description type

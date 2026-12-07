@@ -274,8 +274,46 @@ question; the trace does not record whether the host also sent the trace ID, so
 the live run agrees with the fix and the test is what proves it. Claude Code
 again fetched all seven shop tickets and filtered in its answer.
 
-**Next action:** before the 2026-12-10 demo, warm Neon with `querylynx doctor`.
-MySQL waits until after the demo.
+### 2026-12-07 — Follow-up fixes from review
+
+- [x] In the README and host walkthrough, start `connect` only after the DSN
+      copy succeeds (`( ... ) && connect`). Before, a missing value stopped only
+      the subshell and `connect` still asked for a paste; with the fleet DSN
+      still on the clipboard, `connect shop` would pass its check and save the
+      fleet database as `shop`. Checked in zsh and bash. The README also built
+      and ran `connect fleet` once before the copy block; it now only builds.
+- [ ] Make a failed reconnect leave the previous connection usable. Today
+      `connect` writes the password (`connect.go`, `savePassword`) before it
+      saves the config: if the save fails, the store holds a password bound to
+      the new DSN and the config the old DSN, so the old connection is refused.
+      The keychain `Set` deletes the old item before adding the new one, so a
+      failed add loses it while `connect` reports "nothing was saved". Split
+      `privatefile.Write` into prepare (temporary file, fsync, chmod) and
+      commit (rename); prepare the config before touching the password. Do not
+      roll back by reading the old item: a rebuilt binary gets a keychain
+      prompt. Test with a config save that fails after the password is written.
+- [ ] Keep concurrent edits from losing connections or passwords. `connect`
+      loads the config before its prompts and saves it after, so `connect
+      fleet` and `connect shop` in two terminals keep only the later one; the
+      password file's read-modify-write has the same race. Reload right before
+      saving, under a lock file shared by the config and the password file.
+- [ ] Describe the credential guarantees as implemented. QueryLynx rejects
+      changes to the saved DSN text; it does not pin the server. pgx fills the
+      fields the DSN leaves out (port, `sslmode`) from `PG*` variables and
+      service files, and `sslmode=require` does not verify the server's
+      identity (`verify-full` does). Limit the owner-only file claim to macOS
+      and Linux until Windows ACLs are enforced and tested
+      (`secret/file.go` skips the check on Windows). Hardening, such as
+      saving an explicit port and `sslmode`, waits for a demonstrated need.
+- [ ] Keep real credentials out of failed test output.
+      `TestPostgresConnectKeepsThePasswordInTheChosenStore` uses
+      `QUERYLYNX_TEST_DSN`, the real Neon reader locally, and on failure prints
+      the config file, the connect output when it holds the password, and the
+      memory keychain's bound password. Report which assertion failed without
+      the contents, so failure output is safe to paste into an agent.
+
+Before the 2026-12-10 demo, warm Neon with `querylynx doctor`; the open items
+above wait until after the demo, and so does MySQL.
 
 ## Phase 1 — Local binary in two agents
 
@@ -317,6 +355,18 @@ for each question. Compatibility claims name the clients and versions tested.
 - [ ] Run the golden questions headless through each host (`claude -p`,
       `codex exec`) against the fixture; compare final results with reference
       answers over repeated runs and report pass rates per host and model.
+- [ ] Run each repeat of a question in its own host process. Within one host
+      session the server gives a repeated question text its earlier trace ID
+      (so parallel calls to fleet and shop share one trace), which would merge
+      independent repeats with SQL retries. `claude -p` and `codex exec` start a
+      new `querylynx mcp` per run, so the eval script gets this by running one
+      question per invocation; make it refuse anything else.
+- [ ] Evaluate the repair-cost question when the row cap truncates an unfiltered
+      shop query. Claude Code fetched every shop ticket and filtered in its
+      answer; check whether a host still computes the full in-scope total or
+      says the result is incomplete. Needs a smaller cap than the fixture's 7
+      tickets: the cap is fixed at `DefaultRowCap` (1000), so add a
+      `QUERYLYNX_ROW_CAP` variable beside the timeout variables first.
 - [ ] Add a `report_answer` tool and a CLI shortcut that append feedback events
       to the trace log.
 - [ ] Release with GoReleaser to GitHub Releases and a Homebrew tap, plus a

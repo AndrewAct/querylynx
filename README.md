@@ -87,22 +87,20 @@ The tests run `querylynx mcp` over stdio and the executor over HTTP, discover th
 
 ### 3. Connect the demo database
 
-Tools take a connection name, never a connection string. Build the binary and add the demo database under the name `fleet`:
+Tools take a connection name, never a connection string. Build the binary:
 
 ```bash
 make binary
-bin/querylynx connect fleet
 ```
 
-When asked, paste the reader connection string, `QUERYLYNX_TEST_DSN` from `.env`; the prompt does not show it. On macOS, this block copies it without displaying it and then starts `connect`. The copy runs last, right before `connect` asks, because copying the commands from this page replaces the clipboard:
+Then add the demo database under the name `fleet`. When asked, paste the reader connection string, `QUERYLYNX_TEST_DSN` from `.env`; the prompt does not show it. On macOS, this block copies it without displaying it and then starts `connect`. The copy runs last, right before `connect` asks, because copying the commands from this page replaces the clipboard. `connect` starts only if the copy succeeded, so a missing value cannot leave an older connection string on the clipboard to be pasted:
 
 ```bash
 (
   . ./.env
   : "${QUERYLYNX_TEST_DSN:?set QUERYLYNX_TEST_DSN in .env first}"
   printf %s "$QUERYLYNX_TEST_DSN" | pbcopy
-)
-bin/querylynx connect fleet
+) && bin/querylynx connect fleet
 ```
 
 Afterwards clear the clipboard with `pbcopy < /dev/null`. For the description, type `Synthetic EV fleet: vehicles, charging sessions, trips`; agents read it in the tool descriptions.
@@ -171,8 +169,7 @@ Add the shop under the name `shop`, the same way as the fleet. On macOS:
   . ./.env
   : "${QUERYLYNX_SHOP_TEST_DSN:?set QUERYLYNX_SHOP_TEST_DSN in .env first}"
   printf %s "$QUERYLYNX_SHOP_TEST_DSN" | pbcopy
-)
-bin/querylynx connect shop
+) && bin/querylynx connect shop
 ```
 
 For the description, type `Repair shop: repair tickets by VIN, for fleet vehicles and walk-ins`. The checks should end with `discovered 1 table and 6 columns ...; the catalog describes 1 of the tables and 5 of the columns`. A host that is already registered says so; the shop appears in its next session. Clear the clipboard with `pbcopy < /dev/null`.
