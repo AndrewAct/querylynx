@@ -5,8 +5,10 @@
 //
 // Trace IDs group the calls that answer one question. The server mints an ID on
 // the first call that carries the user's question; the host passes it back on
-// later calls. A call with neither starts an orphaned trace, so it is still
-// recorded rather than dropped.
+// later calls. Within one host session, a call that repeats a question without
+// a trace ID joins that question's trace, so a host that asks two databases at
+// once still produces one trace. A call with neither starts an orphaned trace,
+// so it is still recorded rather than dropped.
 package trace
 
 import (
@@ -72,14 +74,42 @@ func NewID(now time.Time) string {
 	return now.Format("20060102-150405") + "-" + hex.EncodeToString(suffix)
 }
 
+// Questions remembers the trace ID minted for each question in one host
+// session. Hosts often send the question, without a trace ID, on several calls
+// at once (one per database); without this memory each call would start its own
+// trace. The zero value is ready to use and safe for concurrent calls.
+//
+// A question asked again later in the same session joins its earlier trace:
+// the second asking is recorded as a retry, which is what it usually is.
+type Questions struct {
+	mu  sync.Mutex
+	ids map[string]string
+}
+
 // Resolve applies the trace ID contract to one call: a trace ID from the host
-// is kept; otherwise a new one is minted, and the trace is orphaned when the
-// call carries no question either.
-func Resolve(traceID, question string, now time.Time) (id string, orphaned bool) {
+// is kept; a question already seen in this session gets its trace ID; a new
+// question gets a new ID. A call with neither is orphaned and shares nothing.
+func (q *Questions) Resolve(traceID, question string, now time.Time) (id string, orphaned bool) {
 	if traceID != "" {
 		return traceID, false
 	}
-	return NewID(now), strings.TrimSpace(question) == ""
+	question = strings.TrimSpace(question)
+	if question == "" {
+		return NewID(now), true
+	}
+
+	// Look up and mint under one lock, so concurrent calls agree on the ID.
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if id, seen := q.ids[question]; seen {
+		return id, false
+	}
+	if q.ids == nil {
+		q.ids = map[string]string{}
+	}
+	id = NewID(now)
+	q.ids[question] = id
+	return id, false
 }
 
 // DefaultDir returns $QUERYLYNX_LOG_DIR, else ~/Library/Logs/querylynx on macOS,

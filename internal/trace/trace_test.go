@@ -14,14 +14,49 @@ import (
 
 func TestResolveAppliesTheContract(t *testing.T) {
 	now := time.Date(2026, 12, 5, 15, 8, 26, 0, time.Local)
-	if id, orphaned := Resolve("kept-id", "", now); id != "kept-id" || orphaned {
+	var questions Questions
+	if id, orphaned := questions.Resolve("kept-id", "", now); id != "kept-id" || orphaned {
 		t.Errorf("host trace ID: got %q orphaned=%v", id, orphaned)
 	}
-	if id, orphaned := Resolve("", "Which vehicle?", now); !strings.HasPrefix(id, "20261205-150826-") || orphaned {
-		t.Errorf("question: got %q orphaned=%v", id, orphaned)
+
+	first, orphaned := questions.Resolve("", "Which vehicle?", now)
+	if !strings.HasPrefix(first, "20261205-150826-") || orphaned {
+		t.Errorf("question: got %q orphaned=%v", first, orphaned)
 	}
-	if _, orphaned := Resolve("", "  ", now); !orphaned {
+	if again, _ := questions.Resolve("", " Which vehicle?\n", now); again != first {
+		t.Errorf("the same question got trace %q, want %q", again, first)
+	}
+	if other, _ := questions.Resolve("", "Which driver?", now); other == first {
+		t.Error("a different question joined the first question's trace")
+	}
+
+	blank, orphaned := questions.Resolve("", "  ", now)
+	if !orphaned {
 		t.Error("a blank question should start an orphaned trace")
+	}
+	if another, _ := questions.Resolve("", "", now); another == blank {
+		t.Error("two calls without a question shared an orphaned trace")
+	}
+}
+
+// TestResolveAgreesUnderConcurrency: calls that carry the same question at
+// once, as a host asking two databases in parallel does, get one trace ID.
+func TestResolveAgreesUnderConcurrency(t *testing.T) {
+	var questions Questions
+	ids := make([]string, 16)
+	var wg sync.WaitGroup
+	for i := range ids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ids[i], _ = questions.Resolve("", "What does the open maintenance cost?", time.Now())
+		}()
+	}
+	wg.Wait()
+	for i, id := range ids {
+		if id != ids[0] {
+			t.Fatalf("call %d got trace %s, call 0 got %s", i, id, ids[0])
+		}
 	}
 }
 

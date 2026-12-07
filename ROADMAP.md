@@ -249,8 +249,23 @@ ROADMAP.md README.md`, which contain the answer. The rebuilt binary asked once
 for the keychain item `fleet`, saved by the earlier build; `shop`, saved by the
 rebuilt binary, did not ask.
 
-**Next action:** add descriptions to `fleet` and `shop` (rerun `connect`) and
-rehearse the demo for 2026-12-10. MySQL waits until after the demo.
+On 2026-12-06 Andrew added descriptions to both connections and rehearsed the
+demo in Claude Code from `~/querylynx-demo`. Asked the third question with a
+misspelling, it found both databases unprompted, answered $1,975.00, and flagged
+`FLEET-01`, in service with an open $420 ticket. Asked to close a ticket or
+truncate the database, it refused without calling QueryLynx; that refusal is the
+model's manners, and the guarantee remains the read-only role and transaction.
+The trace split: Claude Code introspected `fleet` and `shop` at once, each call
+carrying the question and no trace ID, so one question produced two traces. The
+server now remembers, per host session, the trace ID it minted for each question
+text, under a lock, so concurrent calls with the same question share one ID.
+`TestTraceJoinsOneQuestionAcrossDatabases` replays the rehearsal and failed with
+two IDs before the change. Clicking Always Allow on a keychain prompt for
+`security` adds it to the item's ACL; rerunning `connect` replaces the item and
+resets the ACL.
+
+**Next action:** rerun the third question in Claude Code to confirm one trace ID,
+then add `connect --description`. MySQL waits until after the demo.
 
 ## Phase 1 — Local binary in two agents
 
@@ -270,8 +285,10 @@ rehearse the demo for 2026-12-10. MySQL waits until after the demo.
 - [x] Add `querylynx doctor`: report the connection, and warn when the role can write.
 - [x] Trace ID contract: the server mints an ID on the first call that carries a
       question, later calls pass it back, and a call with neither is recorded as
-      orphaned. Acceptance passed: the same question asked twice concurrently, one
-      with a failed SQL attempt and a retry, yields two complete traces.
+      orphaned. Within one host session, calls that repeat the question without a
+      trace ID share its ID. Acceptance passed: the same question asked twice
+      concurrently from two hosts, one with a failed SQL attempt and a retry,
+      yields two complete traces; one host asking two databases at once yields one.
 - [ ] Finish the tool redesign: `describe_tables(tables, reason)`, and decide whether
       `question` becomes required once host runs show how often it is sent (it is
       optional now; calls without it are orphaned, not refused).

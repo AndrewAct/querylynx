@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -28,14 +29,15 @@ import (
 func NewMCPServer(svc *Service, rec *trace.Recorder) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: protocol.ServerName, Version: protocol.ServerVersion}, nil)
 	conns := describeConnections(svc.Connections())
+	traces := &sessionTraces{}
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name: protocol.ToolIntrospect,
 		Description: "Describe a database: tables, columns, types, table and column descriptions from the database catalog, " +
 			"foreign keys, row counts (\"~\" marks an estimate), and sample values. Read the descriptions before writing SQL: " +
 			"they define codes and units the names do not. " + traceUsage + " " + conns,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in protocol.IntrospectInput) (*mcp.CallToolResult, any, error) {
-		call := startCall(protocol.ToolIntrospect, in.Connection, in.TraceID, in.Question)
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in protocol.IntrospectInput) (*mcp.CallToolResult, any, error) {
+		call := startCall(traces.of(req.Session), protocol.ToolIntrospect, in.Connection, in.TraceID, in.Question)
 		sc, err := svc.Introspect(ctx, in.Connection)
 		if err != nil {
 			rec.Record(call.failed(err))
@@ -56,8 +58,8 @@ func NewMCPServer(svc *Service, rec *trace.Recorder) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        protocol.ToolValidateAndExecute,
 		Description: executeDesc,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in protocol.ValidateAndExecuteInput) (*mcp.CallToolResult, any, error) {
-		call := startCall(protocol.ToolValidateAndExecute, in.Connection, in.TraceID, in.Question)
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in protocol.ValidateAndExecuteInput) (*mcp.CallToolResult, any, error) {
+		call := startCall(traces.of(req.Session), protocol.ToolValidateAndExecute, in.Connection, in.TraceID, in.Question)
 		call.event.Query = in.Query
 		res, err := svc.ValidateAndExecute(ctx, in.Connection, in.Query)
 		if err != nil {
@@ -81,6 +83,41 @@ func NewMCPServer(svc *Service, rec *trace.Recorder) *mcp.Server {
 const traceUsage = "Send the user's question as `question` on the first call for a question; " +
 	"every result returns a `trace_id`: pass it as `trace_id` on later calls for the same question."
 
+// sessionTraces keeps one question → trace ID memory per host session. Under
+// stdio a process serves one session; under `serve` many hosts share the
+// server, and each must keep its own traces even when they ask the same words.
+type sessionTraces struct {
+	mu       sync.Mutex
+	sessions map[*mcp.ServerSession]*trace.Questions
+}
+
+// of returns the memory for session, creating it on first use and dropping it
+// when the session ends, so a long-running server does not accumulate them.
+func (t *sessionTraces) of(session *mcp.ServerSession) *trace.Questions {
+	if session == nil { // the SDK always sets one; without it, share nothing
+		return &trace.Questions{}
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if questions, ok := t.sessions[session]; ok {
+		return questions
+	}
+	if t.sessions == nil {
+		t.sessions = map[*mcp.ServerSession]*trace.Questions{}
+	}
+	questions := &trace.Questions{}
+	t.sessions[session] = questions
+	go t.forgetWhenDone(session)
+	return questions
+}
+
+func (t *sessionTraces) forgetWhenDone(session *mcp.ServerSession) {
+	_ = session.Wait()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.sessions, session)
+}
+
 // call is one tool call being recorded.
 type call struct {
 	start time.Time
@@ -88,9 +125,9 @@ type call struct {
 }
 
 // startCall applies the trace ID contract and starts the clock.
-func startCall(tool, connection, traceID, question string) *call {
+func startCall(questions *trace.Questions, tool, connection, traceID, question string) *call {
 	now := time.Now()
-	id, orphaned := trace.Resolve(traceID, question, now)
+	id, orphaned := questions.Resolve(traceID, question, now)
 	return &call{start: now, event: trace.Event{
 		Time:       now,
 		TraceID:    id,

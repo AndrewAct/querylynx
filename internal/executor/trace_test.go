@@ -47,13 +47,14 @@ func (fakeConnector) Execute(_ context.Context, query string) (connector.Result,
 	return connector.Result{Columns: []string{"vin"}, Rows: [][]any{{"FLEET-03"}}}, nil
 }
 
-// startFakeServer serves a fake "fleet" connection over MCP, recording into a
+// startFakeServer serves fake "fleet" and "shop" connections over MCP, recording into a
 // temporary directory, and returns a function that opens a new client session
 // (one per simulated host) and the trace directory.
 func startFakeServer(t *testing.T) (connect func() *mcp.ClientSession, logDir string) {
 	t.Helper()
 	svc := NewService(connector.ExecutionPolicy{}, config.Config{Connections: map[string]config.Connection{
 		"fleet": {DSN: "postgres://reader@127.0.0.1/fleet"},
+		"shop":  {DSN: "postgres://reader@127.0.0.1/shop"},
 	}})
 	svc.open = func(context.Context, string, connector.Config) (connector.Connector, error) {
 		return fakeConnector{}, nil
@@ -181,6 +182,36 @@ func TestTraceKeepsConcurrentQuestionsApart(t *testing.T) {
 	for id, steps := range want {
 		if got := strings.Join(byTrace[id], " "); got != steps {
 			t.Errorf("trace %s:\n got  %s\n want %s", id, got, steps)
+		}
+	}
+}
+
+// TestTraceJoinsOneQuestionAcrossDatabases replays the 2026-12-06 rehearsal:
+// one host session introspects fleet and shop at once, both calls carrying the
+// question and neither a trace ID. Both databases must land in one trace.
+func TestTraceJoinsOneQuestionAcrossDatabases(t *testing.T) {
+	connect, logDir := startFakeServer(t)
+	session := connect()
+	const question = "What's the cost to finish maintenance for the vehicle in maintenance?"
+
+	connections := []string{"fleet", "shop"}
+	ids := make([]string, len(connections))
+	var wg sync.WaitGroup
+	for i, name := range connections {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ids[i], _ = callTool(t, session, protocol.ToolIntrospect, map[string]any{"connection": name, "question": question})
+		}()
+	}
+	wg.Wait()
+	if ids[0] != ids[1] {
+		t.Fatalf("fleet trace %s and shop trace %s differ", ids[0], ids[1])
+	}
+
+	for _, e := range readEvents(t, logDir) {
+		if e.TraceID != ids[0] {
+			t.Errorf("%s event in trace %s, want %s", e.Connection, e.TraceID, ids[0])
 		}
 	}
 }
