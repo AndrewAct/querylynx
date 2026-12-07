@@ -12,6 +12,8 @@ Ask your database from the AI agent you already use, and get answers you can tru
 
 Run seven reference queries against a synthetic EV fleet over HTTP MCP, then add a repair-shop database for a question that needs both. You'll need Go 1.25+, `psql`, and an empty Postgres database. Use [Neon](https://neon.com/docs/connect/connect-from-any-app) for a hosted demo. An empty local Postgres database works with the same fixture. This check needs no LLM key.
 
+If your shell says `command not found: psql`, the PostgreSQL installer from postgresql.org puts it in `/Library/PostgreSQL/17/bin` on macOS, outside `PATH`. Add that folder to `PATH`, or run `brew install libpq` and follow its instructions.
+
 ### 1. Load the sample fleet
 
 If your `.env` already has a working `QUERYLYNX_TEST_DSN` for a seeded database, go to [Verify the results](#2-verify-the-results).
