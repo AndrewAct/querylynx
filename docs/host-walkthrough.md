@@ -13,6 +13,9 @@ come later ([Phase 2](../ROADMAP.md#phase-2--prove-answers-and-release)).
 You need:
 
 - macOS: the steps use `pbcopy` and the keychain.
+- The repository cloned to `~/dev/querylynx`. Every command names it by that full
+  path, so each one also works in a new terminal; if your clone is elsewhere, use
+  its path instead.
 - The demo database loaded and `.env` set up, as in the [Quickstart](../README.md#quickstart).
 - Go 1.25+.
 - Claude Code and Codex installed and signed in. Check with `claude --version` and
@@ -35,23 +38,23 @@ the read-only role and every QueryLynx limit. So, for every question:
 
 ## 1. Build, and copy the reader connection string
 
-From the repository root:
+```bash
+cd ~/dev/querylynx
+make binary
+```
+
+Copy the reader connection string to the clipboard without showing it; you paste
+it in step 3:
 
 ```bash
-REPO="$PWD"
-make binary
 (
-  . ./.env
+  . ~/dev/querylynx/.env
   : "${QUERYLYNX_TEST_DSN:?set QUERYLYNX_TEST_DSN in .env first}"
   printf %s "$QUERYLYNX_TEST_DSN" | pbcopy
 )
 ```
 
-The last command copies the reader connection string to the clipboard without
-showing it; you paste it in step 3.
-
-Later steps use `$REPO`, which exists only in this terminal. In a new terminal or
-tab, set it again first: `REPO=~/dev/querylynx` (your clone's path).
+Copy it again right before step 3 if you copied anything else in between.
 
 ## 2. Make an empty folder for the agents
 
@@ -71,10 +74,9 @@ database only through QueryLynx, never through `psql` with your connection strin
 
 ## 3. Connect the fleet database
 
-Still in `~/querylynx-demo`:
-
 ```bash
-"$REPO/bin/querylynx" connect fleet
+cd ~/querylynx-demo
+~/dev/querylynx/bin/querylynx connect fleet
 ```
 
 Answer its two questions:
@@ -131,9 +133,10 @@ neither lists environment values.
 
 ## 5. Ask Claude Code
 
-Start a session in the same folder:
+Start a session in the demo folder:
 
 ```bash
+cd ~/querylynx-demo
 claude
 ```
 
@@ -164,6 +167,7 @@ Fill in the second row. Type `/export` to save the conversation for the write-up
 ## 6. Ask Codex
 
 ```bash
+cd ~/querylynx-demo
 codex
 ```
 
@@ -204,7 +208,7 @@ the next run. To remove everything:
 ```bash
 claude mcp remove querylynx -s user
 codex mcp remove querylynx
-"$REPO/bin/querylynx" disconnect fleet
+~/dev/querylynx/bin/querylynx disconnect fleet
 ```
 
 `disconnect` removes the connection from the config file and its password from the
@@ -214,11 +218,11 @@ keychain. Keep `~/querylynx-demo` if you will repeat the run; otherwise delete i
 
 | What you see | What to do |
 | --- | --- |
-| `no such file or directory: /bin/querylynx` | This terminal has no `$REPO`. Set it to your clone's path, e.g. `REPO=~/dev/querylynx`, and run the step again. |
+| `no such file or directory: .../bin/querylynx` | Step 1 has not built the binary, or your clone is not at `~/dev/querylynx`. Run step 1, or use your clone's path in the command. |
 | `set QUERYLYNX_TEST_DSN in .env first` | `.env` has no reader connection string. Go back to the [Quickstart](../README.md#2-verify-the-results). |
 | `querylynx connect: want a connection URL such as postgresql://...` | The clipboard did not hold the connection string. Run the copy command in step 1 again, then step 3. |
-| `claude mcp list` shows `✘ Failed to connect` | Run `"$REPO/bin/querylynx" doctor`: it reads the same config file as the host's `querylynx mcp` and checks each connection. If the binary moved, run step 3 again so the registration points to it. |
-| A macOS dialog asks to let `querylynx` use the keychain | The binary was rebuilt after `connect` stored the password. Choose **Always Allow**. After each rebuild, run `"$REPO/bin/querylynx" doctor` once before starting an agent, so the dialog does not appear during a session. |
+| `claude mcp list` shows `✘ Failed to connect` | Run `~/dev/querylynx/bin/querylynx doctor`: it reads the same config file as the host's `querylynx mcp` and checks each connection. If the binary moved, run step 3 again so the registration points to it. |
+| A macOS dialog asks to let `querylynx` use the keychain | The binary was rebuilt after `connect` stored the password. Choose **Always Allow**. After each rebuild, run `~/dev/querylynx/bin/querylynx doctor` once before starting an agent, so the dialog does not appear during a session. |
 | A tool call says `no password stored` | The password is missing from the keychain. Run step 3 again. |
 | The agent says it has no database tools | Registration happened after the session started. Exit and start the agent again. |
 | The agent asks for a connection string | Do not give it one. Write the question down as a failure, with what the agent tried. |

@@ -102,9 +102,10 @@ has to come from the server's trace.
 Two earlier Codex runs did not count, because QueryLynx was not loaded. The
 walkthrough's registration had never run: `$REPO` was unset in a new terminal,
 `.env` failed to load, and the empty-DSN guard stopped the command with a message
-that blamed `.env`. The command now checks `$REPO` first. Without QueryLynx, Codex
-first drove Chrome into the signed-in Neon Console with its Computer Use plugin
-and ran three SELECTs in the SQL editor, outside the read-only role. With Chrome
+that blamed `.env`. The walkthrough now spells out full paths, so no step depends
+on a variable from another terminal. Without QueryLynx, Codex first drove Chrome
+into the signed-in Neon Console with its Computer Use plugin and ran three
+SELECTs in the SQL editor, outside the read-only role. With Chrome
 refused, it read the fixture and README from the repository, outside its folder,
 without asking, and answered from the seed data. In a trial in the repository,
 where Claude Code had no QueryLynx registration, it read the fixture and tried
