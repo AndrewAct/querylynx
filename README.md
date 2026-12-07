@@ -122,11 +122,12 @@ Create the database on the same Neon branch with the owner URI:
 )
 ```
 
-Set `QUERYLYNX_SHOP_SEED_DSN` in `.env` to the owner URI with `querylynx_shop` in place of the database name in its path, then load the [fixture](internal/executor/testdata/shop.sql) and give the reader a temporary password:
+Set `QUERYLYNX_SHOP_SEED_DSN` in `.env` to the owner URI with `querylynx_shop` in place of the database name in its path. An empty value would make `psql` try a local server (`connection to server on socket ... failed`), so the next block stops first. Then load the [fixture](internal/executor/testdata/shop.sql) and give the reader a temporary password:
 
 ```bash
 (
   . ./.env
+  : "${QUERYLYNX_SHOP_SEED_DSN:?set QUERYLYNX_SHOP_SEED_DSN in .env first}"
   psql "$QUERYLYNX_SHOP_SEED_DSN" -X -v ON_ERROR_STOP=1 -f internal/executor/testdata/shop.sql &&
   temporary_password=$(openssl rand -hex 32) &&
   printf "ALTER ROLE querylynx_shop_ro PASSWORD '%s';\n" "$temporary_password" |
