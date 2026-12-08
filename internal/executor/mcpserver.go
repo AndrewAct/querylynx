@@ -21,11 +21,14 @@ import (
 // connection string stays in local configuration and the environment. Every
 // call is recorded through rec (nil records nothing).
 //
-// Tool handlers return their output as `any` (not a typed Out): the SDK only builds
-// and enforces an output JSON schema when Out is a concrete type, and our outputs
-// embed nested slices that marshal to JSON null when empty. Returning `any` ships
-// the structured JSON without tripping output-schema validation. Inputs stay typed,
-// so the tools still advertise precise input schemas.
+// Tool handlers return their output as `any` (not a typed Out): the SDK builds,
+// advertises, and enforces an output JSON schema only when Out is a concrete type,
+// so the tools publish no output schema and their structured JSON goes out
+// unvalidated. Empty nested slices are not the obstacle: they marshal to JSON
+// null, and the pinned jsonschema-go infers a Go slice as null or array. Before
+// switching to a typed Out, check the real payloads (empty schema, table without
+// keys, query without rows) against the generated schema. Inputs stay typed, so
+// the tools still advertise precise input schemas.
 func NewMCPServer(svc *Service, rec *trace.Recorder) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: protocol.ServerName, Version: protocol.ServerVersion}, nil)
 	conns := describeConnections(svc.Connections())
