@@ -373,6 +373,13 @@ for each question. Compatibility claims name the clients and versions tested.
       checksummed curl installer. Gate releases on CI plus the local host evaluation.
       Build macOS binaries with cgo: without it there is no keychain, and `connect`
       falls back to the password file.
+- [ ] Sign and notarize macOS releases with a Developer ID. Today's binary is
+      ad-hoc signed (`codesign -dv`: `Signature=adhoc`, `Identifier=a.out`),
+      so the keychain trusts it by code hash, and every rebuild asks once per
+      connection. Released that way, every `brew upgrade` would ask too, and
+      users learn to click Always Allow, which defeats the prompt. Verify that
+      a password saved by one signed build is read by the next signed build
+      without a prompt, while an unsigned rebuild still asks.
 
 **Done when:** a new user installs with one command, connects a host agent, and
 gets the documented pass rate on the fixture.
