@@ -6,6 +6,12 @@ type Column struct {
 	DataType string
 	Nullable bool
 
+	// Description is the column's documentation from the database catalog
+	// (e.g. Postgres COMMENT ON COLUMN). Empty when the catalog has none. It is
+	// read live on every introspection, so it changes with the DDL rather than
+	// drifting in a separate hand-maintained file.
+	Description string
+
 	// SampleValues holds up to a handful of distinct values for low-cardinality
 	// columns. It is populated by Connector.Introspect and feeds two things:
 	//   1. RAG table routing — sample values make semantic matching far more accurate
@@ -29,9 +35,13 @@ type ForeignKey struct {
 // Table describes a single table (or collection) in a database.
 type Table struct {
 	Name        string
+	Description string // catalog documentation (e.g. COMMENT ON TABLE); may be empty
 	Columns     []Column
-	RowCount    int64 // approximate row count, used for routing hints and UX ("found N tables, M rows")
-	ForeignKeys []ForeignKey
+	RowCount    int64 // row count, used for routing hints and UX ("found N tables, M rows")
+	// RowCountEstimated is true when RowCount comes from catalog statistics
+	// because the table is larger than discovery will scan.
+	RowCountEstimated bool
+	ForeignKeys       []ForeignKey
 }
 
 // Schema is a dialect-neutral description of a database's structure,
