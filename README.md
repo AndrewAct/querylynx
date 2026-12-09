@@ -1,4 +1,4 @@
-# QueryLynx
+# QueryLynx/灵询
 
 [![CI](https://github.com/AndrewAct/querylynx/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AndrewAct/querylynx/actions/workflows/ci.yml)
 
