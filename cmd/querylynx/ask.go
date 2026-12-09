@@ -160,25 +160,27 @@ func askLoop(ctx context.Context, sess *session.Session, in *bufio.Scanner) {
 		}
 
 		ans, err := sess.Pipeline.Run(ctx, q)
-		if err != nil {
-			fmt.Printf("✗ %v\n", err)
-			if ans != nil && ans.SQL != "" {
-				fmt.Printf("  last SQL: %s\n", ans.SQL)
-			}
-			if showTrace && ans != nil {
-				printTrace(ans.Explainability)
-			}
-			continue
-		}
-		fmt.Printf("\nSQL: %s\n", ans.SQL)
-		if ans.Attempts > 1 {
-			fmt.Printf("(succeeded after %d attempts)\n", ans.Attempts)
-		}
-		printTable(ans.Result)
-		if showTrace {
+		printAnswer(ans, err)
+		if showTrace && ans != nil {
 			printTrace(ans.Explainability)
 		}
 	}
+}
+
+// printAnswer shows the SQL and its rows, or the error and the last SQL tried.
+func printAnswer(ans *agent.Answer, err error) {
+	if err != nil {
+		fmt.Printf("✗ %v\n", err)
+		if ans != nil && ans.SQL != "" {
+			fmt.Printf("  last SQL: %s\n", ans.SQL)
+		}
+		return
+	}
+	fmt.Printf("\nSQL: %s\n", ans.SQL)
+	if ans.Attempts > 1 {
+		fmt.Printf("(succeeded after %d attempts)\n", ans.Attempts)
+	}
+	printTable(ans.Result)
 }
 
 // ----------------------------------------------------------------------------
@@ -192,25 +194,7 @@ func printTable(res connector.Result) {
 		fmt.Println("(no columns returned)")
 		return
 	}
-	widths := make([]int, len(res.Columns))
-	for i, c := range res.Columns {
-		widths[i] = len(c)
-	}
-	rows := make([][]string, 0, len(res.Rows))
-	for _, row := range res.Rows {
-		cs := make([]string, len(res.Columns))
-		for i := range res.Columns {
-			var v any
-			if i < len(row) {
-				v = row[i]
-			}
-			cs[i] = clip(cell(v), 40)
-			if len(cs[i]) > widths[i] {
-				widths[i] = len(cs[i])
-			}
-		}
-		rows = append(rows, cs)
-	}
+	rows, widths := formatCells(res)
 
 	fmt.Println()
 	printCells(res.Columns, widths)
@@ -235,6 +219,31 @@ func printTable(res connector.Result) {
 		fmt.Print("; truncated at the executor's row cap, so totals over these rows are incomplete")
 	}
 	fmt.Println(")")
+}
+
+// formatCells renders every value as clipped text and measures each column's
+// width, header included.
+func formatCells(res connector.Result) (rows [][]string, widths []int) {
+	widths = make([]int, len(res.Columns))
+	for i, c := range res.Columns {
+		widths[i] = len(c)
+	}
+	rows = make([][]string, 0, len(res.Rows))
+	for _, row := range res.Rows {
+		cs := make([]string, len(res.Columns))
+		for i := range res.Columns {
+			var v any
+			if i < len(row) {
+				v = row[i]
+			}
+			cs[i] = clip(cell(v), 40)
+			if len(cs[i]) > widths[i] {
+				widths[i] = len(cs[i])
+			}
+		}
+		rows = append(rows, cs)
+	}
+	return rows, widths
 }
 
 func printCells(cells []string, widths []int) {
@@ -295,7 +304,8 @@ func promptDefault(in *bufio.Scanner, label, def string) string {
 	return v
 }
 
-func choose(in *bufio.Scanner, label string, max, def int) int {
+// choose reads a menu choice from 1 to count; anything else takes the default.
+func choose(in *bufio.Scanner, label string, count, def int) int {
 	fmt.Print(label)
 	if !in.Scan() {
 		os.Exit(0)
@@ -305,7 +315,7 @@ func choose(in *bufio.Scanner, label string, max, def int) int {
 		return def
 	}
 	n, err := strconv.Atoi(v)
-	if err != nil || n < 1 || n > max {
+	if err != nil || n < 1 || n > count {
 		return def
 	}
 	return n

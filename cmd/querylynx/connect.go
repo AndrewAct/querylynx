@@ -176,18 +176,9 @@ func connect(ctx context.Context, p *prompter, configPath, name string, stores p
 			return err
 		}
 	}
-	// The current description gets a line of its own: inside the prompt it was
-	// easy to copy together with the prompt's words.
-	description := cfg.Connections[name].Description
-	question := "Describe this database for the agent (optional): "
-	if description != "" {
-		fmt.Fprintf(p.out, "Current description (press Enter to keep it):\n  %s\n", description)
-		question = "New description: "
-	}
-	if answer, err := p.line(question); err != nil {
+	description, err := askDescription(p, cfg.Connections[name].Description)
+	if err != nil {
 		return err
-	} else if answer != "" {
-		description = answer
 	}
 
 	conn := config.Connection{DSN: dsn, Description: description}
@@ -249,6 +240,25 @@ func connect(ctx context.Context, p *prompter, configPath, name string, stores p
 		forgetPassword(p.out, stores, previous.PasswordFrom, name)
 	}
 	return nil
+}
+
+// askDescription asks what the database holds; an empty answer keeps the
+// current description. The current one gets a line of its own: inside the
+// prompt it was easy to copy together with the prompt's words.
+func askDescription(p *prompter, current string) (string, error) {
+	question := "Describe this database for the agent (optional): "
+	if current != "" {
+		fmt.Fprintf(p.out, "Current description (press Enter to keep it):\n  %s\n", current)
+		question = "New description: "
+	}
+	answer, err := p.line(question)
+	if err != nil {
+		return "", err
+	}
+	if answer == "" {
+		return current, nil
+	}
+	return answer, nil
 }
 
 // describe changes only the description of an existing connection. Hosts read
