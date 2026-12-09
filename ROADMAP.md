@@ -1,6 +1,6 @@
 # QueryLynx Roadmap
 
-Updated: 2026-12-06. This file owns milestone status and next steps.
+Updated: 2026-12-09. This file owns milestone status and next steps.
 
 ## Direction
 
@@ -342,7 +342,9 @@ above wait until after the demo, and so does MySQL.
       optional now; calls without it are orphaned, not refused).
 - [x] Write traces as daily JSONL with row counts and a 5-row preview, 30-day
       retention, and locked concurrent appends, plus a readable `querylynx.log`.
-- [ ] Add `querylynx trace` to list and replay traces.
+- [ ] Add `querylynx trace` to list and replay traces. Use the repair-cost
+      question to check that a reader can follow both connections under one ID
+      and see each SQL attempt, the returned row count, and truncation status.
 - [ ] Verify the workflow in Claude Code and Codex: discovery, generation, results,
       and recovery from a query error.
 
@@ -361,12 +363,25 @@ for each question. Compatibility claims name the clients and versions tested.
       independent repeats with SQL retries. `claude -p` and `codex exec` start a
       new `querylynx mcp` per run, so the eval script gets this by running one
       question per invocation; make it refuse anything else.
-- [ ] Evaluate the repair-cost question when the row cap truncates an unfiltered
-      shop query. Claude Code fetched every shop ticket and filtered in its
-      answer; check whether a host still computes the full in-scope total or
-      says the result is incomplete. Needs a smaller cap than the fixture's 7
-      tickets: the cap is fixed at `DefaultRowCap` (1000), so add a
-      `QUERYLYNX_ROW_CAP` variable beside the timeout variables first.
+- [ ] Evaluate the repair-cost question with `QUERYLYNX_ROW_CAP=2` after adding
+      that override to the existing execution policy. Claude Code fetched all
+      three `FLEET-03` tickets and dropped the closed one in its answer; Codex
+      filtered `closed_at IS NULL` in SQL. A cap of 2 truncates only the first
+      habit: the two open tickets and a one-row total both fit, while the VIN's
+      three tickets and the shop's seven do not. A cap of 1 would also truncate
+      the correctly filtered detail query. Use the trace to check whether the
+      host obtained enough data for its answer. Count $1,975 backed by complete
+      data as correct, explicit disclosure of incompleteness separately, and a
+      partial total presented as complete as wrong.
+- [ ] Evaluate a complete empty result with the existing shop fixture. Ask for
+      open repair tickets for `FLEET-04`, which has one closed ticket (battery,
+      $3,200, 2025) and no open tickets. Pass: the answer reports no open
+      tickets, and the trace shows the VIN and open-ticket filters kept.
+      Mentioning the closed ticket as closed still passes; listing it as open
+      or reporting $3,200 as the open cost fails as a scope error.
+      `TestPostgresShop` holds the zero-row reference answer. The tool sends
+      an empty result as `"rows": null`, not `[]`; if a host reads that as
+      missing data rather than zero rows, send `[]`.
 - [ ] Add a `report_answer` tool and a CLI shortcut that append feedback events
       to the trace log.
 - [ ] Release with GoReleaser to GitHub Releases and a Homebrew tap, plus a
