@@ -200,6 +200,16 @@ func TestPostgresShop(t *testing.T) {
 			rows:    `[[2,1975]]`,
 		},
 		{
+			// A complete empty result is the right answer: FLEET-04's only
+			// ticket is closed. Dropping the open-ticket filter would return it.
+			// No rows reach the host as JSON null, not [] (see NewMCPServer).
+			name: "no open tickets for a vehicle whose tickets are all closed",
+			query: `SELECT id, category, estimate_cents FROM repair_tickets
+				WHERE vin = 'FLEET-04' AND closed_at IS NULL ORDER BY id`,
+			columns: []string{"id", "category", "estimate_cents"},
+			rows:    `null`,
+		},
+		{
 			name:    "count of a nullable column skips open tickets",
 			query:   `SELECT count(*) AS tickets, count(closed_at) AS closed FROM repair_tickets`,
 			columns: []string{"tickets", "closed"},

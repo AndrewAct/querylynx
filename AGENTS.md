@@ -50,8 +50,11 @@ acceptance criteria. Read `README.md` for the existing runnable workflow.
   and keep generated SQL in the trace for diagnosis.
 - Score answers strictly against the question's stated scope: an extra row the
   question excludes fails even when its value is 0. A false pass costs more than a
-  false fail; prefer no data to wrong data. Classify failures (scope, value, table
-  choice, summary) rather than recording only pass or fail.
+  false fail; prefer no data to wrong data. A complete empty result is a valid
+  answer, reached by keeping the question's filters. When a result is truncated,
+  the host should recover the full answer or say the data is incomplete; score
+  that disclosure apart from a correct answer. Classify failures (scope, value,
+  table choice, summary) from the trace rather than recording only pass or fail.
 - Read schema meaning (table and column descriptions) live from the database
   catalog and serve it over MCP; do not hand-maintain a parallel description file.
 - Keep the project focused on useful queries. Add a feature when it resolves a
