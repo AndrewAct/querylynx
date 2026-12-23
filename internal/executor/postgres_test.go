@@ -158,9 +158,6 @@ func TestPostgresFleet(t *testing.T) {
 	})
 }
 
-// TestPostgresShop checks the repair-shop fixture, the second database of the
-// multi-database demo: its catalog comments reach the client, and reference
-// queries that depend on them return exact results.
 // rowCount returns a table's exact row count.
 func rowCount(t *testing.T, table schema.Table) int64 {
 	t.Helper()
@@ -170,6 +167,9 @@ func rowCount(t *testing.T, table schema.Table) int64 {
 	return *table.RowCount
 }
 
+// TestPostgresShop checks the repair-shop fixture, the second database of the
+// multi-database demo: its catalog comments reach the client, and reference
+// queries that depend on them return exact results.
 func TestPostgresShop(t *testing.T) {
 	if os.Getenv("QUERYLYNX_SHOP_TEST_DSN") == "" {
 		t.Skip("QUERYLYNX_SHOP_TEST_DSN is unset; see the README quickstart")

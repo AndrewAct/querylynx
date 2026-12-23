@@ -31,6 +31,12 @@ func TestPostgresExecutionControls(t *testing.T) {
 	t.Cleanup(cancel)
 	client := dialExecutor(ctx, t, connector.ExecutionPolicy{StatementTimeout: timeout})
 
+	// Connect first: waking a sleeping hosted database takes seconds, and the
+	// timeout case below measures only the query.
+	if _, err := client.ValidateAndExecute(ctx, connID, `SELECT 1`); err != nil {
+		t.Fatal(err)
+	}
+
 	tests := []struct {
 		name      string
 		query     string
@@ -81,12 +87,12 @@ func TestPostgresExecutionControls(t *testing.T) {
 	}
 }
 
-// connID and shopConnID name the fixtures in the test configuration. Their
-// connection strings come from QUERYLYNX_TEST_DSN and QUERYLYNX_SHOP_TEST_DSN
-// through dsn_env, as they would for a user.
+// These name the fixtures in the test configuration. Their connection strings
+// come from the environment through dsn_env, as they would for a user.
 const (
-	connID     = "fleet"
-	shopConnID = "shop"
+	connID      = "fleet"
+	shopConnID  = "shop"
+	storeConnID = "store"
 )
 
 // dialExecutor serves the fixture connections over Streamable HTTP, the
@@ -94,8 +100,9 @@ const (
 func dialExecutor(ctx context.Context, t *testing.T, policy connector.ExecutionPolicy) *executorclient.Client {
 	t.Helper()
 	cfg := config.Config{Connections: map[string]config.Connection{
-		connID:     {DSNEnv: "QUERYLYNX_TEST_DSN", Description: "fleet fixture"},
-		shopConnID: {DSNEnv: "QUERYLYNX_SHOP_TEST_DSN", Description: "repair shop fixture"},
+		connID:      {DSNEnv: "QUERYLYNX_TEST_DSN", Description: "fleet fixture"},
+		shopConnID:  {DSNEnv: "QUERYLYNX_SHOP_TEST_DSN", Description: "repair shop fixture"},
+		storeConnID: {DSNEnv: "QUERYLYNX_STORE_TEST_DSN", Description: "online store and advertising fixture"},
 	}}
 	svc := executor.NewService(policy, cfg)
 	t.Cleanup(func() { _ = svc.Close() })
