@@ -17,6 +17,7 @@ test:
 test-postgres:
 	@test -n "$$QUERYLYNX_TEST_DSN" || { echo "Set QUERYLYNX_TEST_DSN to the read-only fleet fixture connection."; exit 1; }
 	@test -n "$$QUERYLYNX_SHOP_TEST_DSN" || echo "QUERYLYNX_SHOP_TEST_DSN is unset: skipping the repair-shop and two-database tests."
+	@test -n "$$QUERYLYNX_STORE_TEST_DSN" || echo "QUERYLYNX_STORE_TEST_DSN is unset: skipping the store and advertising tests."
 	go test -count=1 -v -run '^TestPostgres' ./cmd/querylynx ./internal/executor ./internal/connector/postgres
 
 # Apply the Tesla demo schema + seed + read-only role to Supabase/Postgres.

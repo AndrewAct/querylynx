@@ -1,5 +1,7 @@
 package schema
 
+import "strconv"
+
 // Column describes a single column (or field).
 type Column struct {
 	Name     string
@@ -32,16 +34,41 @@ type ForeignKey struct {
 	RefColumn string // referenced column
 }
 
-// Table describes a single table (or collection) in a database.
+// Kinds of Table.
+const (
+	KindTable            = "table"
+	KindView             = "view"
+	KindMaterializedView = "materialized view"
+)
+
+// Table describes a single table, view, or collection in a database.
 type Table struct {
+	// Name is how a query refers to the table: qualified ("ads.campaigns") when
+	// the bare name would not find it.
 	Name        string
+	Kind        string
 	Description string // catalog documentation (e.g. COMMENT ON TABLE); may be empty
 	Columns     []Column
-	RowCount    int64 // row count, used for routing hints and UX ("found N tables, M rows")
+	// RowCount is a hint for routing and UX. It is nil for a view, whose rows
+	// discovery does not count: reporting 0 would say the view is empty.
+	RowCount *int64
 	// RowCountEstimated is true when RowCount comes from catalog statistics
 	// because the table is larger than discovery will scan.
 	RowCountEstimated bool
 	ForeignKeys       []ForeignKey
+}
+
+// RowCountText renders the row count for people and prompts: "~" marks an
+// estimate and "?" a count that was not taken.
+func (t Table) RowCountText() string {
+	if t.RowCount == nil {
+		return "?"
+	}
+	count := strconv.FormatInt(*t.RowCount, 10)
+	if t.RowCountEstimated {
+		return "~" + count
+	}
+	return count
 }
 
 // Schema is a dialect-neutral description of a database's structure,

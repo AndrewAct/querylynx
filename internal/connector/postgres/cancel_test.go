@@ -106,7 +106,12 @@ type observer struct {
 
 func newObserver(t *testing.T, dsn string) *observer {
 	t.Helper()
-	conn, err := pgx.Connect(context.Background(), dsn)
+	config, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.DefaultQueryExecMode = pgx.QueryExecModeExec // as in New, for transaction poolers
+	conn, err := pgx.ConnectConfig(context.Background(), config)
 	if err != nil {
 		t.Fatal(err)
 	}

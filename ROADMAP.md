@@ -1,6 +1,6 @@
 # QueryLynx Roadmap
 
-Updated: 2026-12-09. This file owns milestone status and next steps.
+Updated: 2026-12-23. This file owns milestone status and next steps.
 
 ## Direction
 
@@ -176,7 +176,63 @@ never contacted otherwise; removing the check fails that test and two others. A
 new test asserts that host registrations pass no environment values. Passwords
 saved before the binding are refused with a request to run `connect` again.
 
-## Phase 0 — Finish the Postgres slice (now)
+## v0.1.0 — First public release (now)
+
+Decided 2026-12-23: release first. This list is the whole scope of v0.1.0, drawn
+from the phases below; anything not listed waits until after it.
+
+- [x] License the repository under Apache-2.0.
+- [x] Return every Postgres value unchanged. Probing order and ad tables found
+      that a UUID arrived as 16 numbers, `12345678901234567.89` as
+      `12345678901234568`, a date as a timestamp, and that a `NaN` failed the call
+      and lost its trace event. Results now use Postgres's own text; an integer or
+      numeric past 15 significant digits is sent as a string.
+      `TestPostgresValuesReachJSONUnchanged` covers the types.
+- [x] Discover views, materialized views, and schemas other than `public`, limited
+      to what the role can read. A partitioned table is listed once; a view has no
+      row count (`null`) or sample values, because reading it can be expensive.
+      Fixed along the way: foreign keys came from `information_schema`, which
+      hides them from a read-only role, so agents using the recommended role never
+      saw one. `TestPostgresDiscoveryListsWhatTheRoleCanRead` covers these.
+- [x] Add two small fixtures to CI: e-commerce (UUID keys, refunds, several
+      currencies, a view) and advertising (its own `ads` schema, amounts in
+      micros, click-through rate with zero impressions, duplicate attribution).
+      They share one database, `querylynx_store`, so conversions reference orders
+      across schemas. `TestPostgresStore` holds the reference answers.
+- [ ] Run the Postgres tests in CI on versions 15 to 18, not only 17.
+- [x] Work behind a transaction pooler. The driver left named prepared statements
+      on the server, so on Supabase port 6543 almost every call failed with
+      `prepared statement already exists`. It now leaves none;
+      `TestPostgresLeavesNoPreparedStatements` covers it without a pooler.
+- [x] Make discovery cheap over a network. It sent a query per column and waited for
+      each; counts and samples now travel in one batch (timings in
+      [test runs](docs/test-runs.md)).
+- [x] Keep sensitive values out of discovery. An owner connection on Supabase could
+      read emails and password hashes in `auth.users`. Schemas owned by
+      `supabase_admin` are no longer listed, and in any table a column gets sample
+      values only when some value repeats. This is not a privacy filter: a sensitive
+      value that repeats is still sampled, and the agent can still query whatever
+      the role can read, so the README recommends a restricted role.
+- [ ] Before the release, run them against TimescaleDB (a Postgres extension) and
+      CockroachDB (a separate database that speaks the Postgres protocol). Supabase
+      passed on 2026-12-23, through both poolers ([test runs](docs/test-runs.md)). Check that the read-only
+      transaction, timeout, and row cap hold on each. The README lists only
+      databases that passed. YugabyteDB waits.
+- [ ] Make a failed reconnect leave the previous connection usable (details under
+      the 2026-12-07 follow-ups).
+- [ ] Run about 15 questions, 3 times each, headless in Claude Code and Codex, and
+      publish the pass rates in the README.
+- [ ] Release to GitHub Releases, a Homebrew tap, and a curl installer. Use a
+      formula rather than a cask, and test the install on a clean Mac.
+- [ ] Sign the macOS binaries with the Developer ID certificate (created
+      2026-12-23). Neither brew nor curl needs it; it should avoid a keychain
+      prompt per connection after every upgrade, which is still to be verified.
+      Notarization waits: it matters mainly for downloads through a browser.
+
+After v0.1.0: `describe_tables`, `querylynx trace`, `report_answer`, the truncation
+evaluation, and MySQL.
+
+## Phase 0 — Finish the Postgres slice
 
 - [x] Add a fixed, disposable fleet fixture with reference SQL and expected
       results for the reference questions. Exercise it via HTTP MCP without an LLM key.

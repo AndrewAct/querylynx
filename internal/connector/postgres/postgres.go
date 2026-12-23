@@ -13,23 +13,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"querylynx/internal/connector"
 	"querylynx/internal/safety"
-	"querylynx/internal/schema"
 )
 
 const (
-	sampleCardinalityMax = 50 // columns with <= this many distinct values get sample values
-	sampleLimit          = 5  // how many sample values to keep per low-cardinality column
-
-	// discoveryScanRows bounds every discovery scan: a table count reads at most
-	// this many rows (larger tables report the catalog estimate), and sample
-	// values come from at most this many rows of a column.
-	discoveryScanRows = 10000
-
 	// clientCheckInterval is how often a running query checks that its client is
 	// still connected (client_connection_check_interval, PostgreSQL 14+). Without
 	// it, a client killed mid-query leaves the query running until the statement
@@ -60,7 +50,16 @@ func New(ctx context.Context, cfg connector.Config) (*Connector, error) {
 	if err := policy.Validate(); err != nil {
 		return nil, fmt.Errorf("postgres: %w", err)
 	}
-	pool, err := pgxpool.New(ctx, cfg.DSN)
+	poolConfig, err := pgxpool.ParseConfig(cfg.DSN)
+	if err != nil {
+		return nil, fmt.Errorf("postgres: parse connection string: %w", err)
+	}
+	// Leave no named prepared statement on the server. A transaction pooler
+	// (Supabase port 6543) hands the server connection to another client after
+	// each transaction, and that client's statement of the same name then fails.
+	// Unlike the simple protocol, this mode still refuses two statements in one query.
+	poolConfig.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: open pool: %w", err)
 	}
@@ -88,190 +87,6 @@ func (c *Connector) Policy() connector.ExecutionPolicy { return c.policy }
 
 func (c *Connector) Dialect() string   { return "postgres" }
 func (c *Connector) QueryLang() string { return "SQL" }
-
-// Introspect returns a dialect-neutral schema: tables, columns, types, catalog
-// comments, foreign keys, row counts, and sample values for low-cardinality columns.
-//
-// Discovery runs in one read-only transaction bounded by the policy's discovery
-// timeout, and every count or sample reads at most scanRows rows, so its cost
-// does not grow with table size.
-func (c *Connector) Introspect(ctx context.Context) (schema.Schema, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.policy.DiscoveryTimeout)
-	defer cancel()
-	start := time.Now()
-	out, err := c.introspect(ctx)
-	if err != nil {
-		return schema.Schema{}, c.classify(ctx, err, time.Since(start), c.policy.DiscoveryTimeout)
-	}
-	return out, nil
-}
-
-func (c *Connector) introspect(ctx context.Context) (schema.Schema, error) {
-	var out schema.Schema
-	tx, err := c.beginReadOnly(ctx, c.policy.DiscoveryTimeout)
-	if err != nil {
-		return out, err
-	}
-	defer tx.Rollback(context.Background())
-
-	if err := tx.QueryRow(ctx, `select current_database()`).Scan(&out.DatabaseName); err != nil {
-		return out, fmt.Errorf("postgres: current_database: %w", err)
-	}
-
-	tableIdx, err := introspectColumns(ctx, tx, &out)
-	if err != nil {
-		return out, err
-	}
-	if err := introspectForeignKeys(ctx, tx, &out, tableIdx); err != nil {
-		return out, err
-	}
-
-	// Per-table row count + per-column sample values.
-	for i := range out.Tables {
-		t := &out.Tables[i]
-		if err := c.countRows(ctx, tx, t); err != nil {
-			return out, err
-		}
-		for j := range t.Columns {
-			samples, err := sampleValues(ctx, tx, t.Name, t.Columns[j].Name, c.scanRows)
-			if err != nil {
-				return out, err
-			}
-			t.Columns[j].SampleValues = samples
-		}
-	}
-	return out, nil
-}
-
-// countRows counts up to scanRows rows exactly. A larger table reports the
-// planner's estimate (pg_class.reltuples), or the scanned lower bound when the
-// table has never been analyzed.
-func (c *Connector) countRows(ctx context.Context, tx pgx.Tx, t *schema.Table) error {
-	table := "public." + pgx.Identifier{t.Name}.Sanitize()
-	q := fmt.Sprintf(`select count(*) from (select 1 from %s limit %d) s`, table, c.scanRows+1)
-	if err := tx.QueryRow(ctx, q).Scan(&t.RowCount); err != nil {
-		return fmt.Errorf("postgres: count %s: %w", t.Name, err)
-	}
-	if t.RowCount <= int64(c.scanRows) {
-		return nil
-	}
-	var estimate int64
-	if err := tx.QueryRow(ctx, `select reltuples::bigint from pg_class where oid = $1::regclass`, table).Scan(&estimate); err != nil {
-		return fmt.Errorf("postgres: estimate %s: %w", t.Name, err)
-	}
-	t.RowCount, t.RowCountEstimated = max(estimate, t.RowCount), true
-	return nil
-}
-
-func introspectColumns(ctx context.Context, tx pgx.Tx, out *schema.Schema) (map[string]int, error) {
-	// Catalog comments (COMMENT ON TABLE/COLUMN) come from pg_description. In
-	// Postgres, information_schema.columns.ordinal_position is pg_attribute.attnum,
-	// which is the column number col_description expects.
-	const q = `
-		select t.table_name, c.column_name, c.data_type, (c.is_nullable = 'YES'),
-		       coalesce(obj_description(pc.oid, 'pg_class'), ''),
-		       coalesce(col_description(pc.oid, c.ordinal_position::int), '')
-		from information_schema.tables t
-		join information_schema.columns c
-		  on c.table_schema = t.table_schema and c.table_name = t.table_name
-		join pg_catalog.pg_namespace pn on pn.nspname = t.table_schema
-		join pg_catalog.pg_class pc on pc.relnamespace = pn.oid and pc.relname = t.table_name
-		where t.table_schema = 'public' and t.table_type = 'BASE TABLE'
-		order by t.table_name, c.ordinal_position`
-	rows, err := tx.Query(ctx, q)
-	if err != nil {
-		return nil, fmt.Errorf("postgres: query columns: %w", err)
-	}
-	defer rows.Close()
-
-	idx := map[string]int{}
-	for rows.Next() {
-		var tname, cname, dtype, tdesc, cdesc string
-		var nullable bool
-		if err := rows.Scan(&tname, &cname, &dtype, &nullable, &tdesc, &cdesc); err != nil {
-			return nil, fmt.Errorf("postgres: scan column: %w", err)
-		}
-		ti, ok := idx[tname]
-		if !ok {
-			ti = len(out.Tables)
-			idx[tname] = ti
-			out.Tables = append(out.Tables, schema.Table{Name: tname, Description: tdesc})
-		}
-		out.Tables[ti].Columns = append(out.Tables[ti].Columns, schema.Column{
-			Name: cname, DataType: dtype, Nullable: nullable, Description: cdesc,
-		})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("postgres: iterate columns: %w", err)
-	}
-	return idx, nil
-}
-
-func introspectForeignKeys(ctx context.Context, tx pgx.Tx, out *schema.Schema, idx map[string]int) error {
-	const q = `
-		select kcu.table_name, kcu.column_name, ccu.table_name, ccu.column_name
-		from information_schema.table_constraints tc
-		join information_schema.key_column_usage kcu
-		  on kcu.constraint_name = tc.constraint_name and kcu.table_schema = tc.table_schema
-		join information_schema.constraint_column_usage ccu
-		  on ccu.constraint_name = tc.constraint_name and ccu.table_schema = tc.table_schema
-		where tc.constraint_type = 'FOREIGN KEY' and tc.table_schema = 'public'`
-	rows, err := tx.Query(ctx, q)
-	if err != nil {
-		return fmt.Errorf("postgres: query foreign keys: %w", err)
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var tname, col, refTab, refCol string
-		if err := rows.Scan(&tname, &col, &refTab, &refCol); err != nil {
-			return fmt.Errorf("postgres: scan fk: %w", err)
-		}
-		if ti, ok := idx[tname]; ok {
-			out.Tables[ti].ForeignKeys = append(out.Tables[ti].ForeignKeys, schema.ForeignKey{
-				Column: col, RefTable: refTab, RefColumn: refCol,
-			})
-		}
-	}
-	return rows.Err()
-}
-
-// sampleValues returns up to sampleLimit distinct values for a column, but only
-// if the column is low-cardinality (<= sampleCardinalityMax distinct among the
-// first scanRows non-null values). High-card columns (ids, timestamps, free
-// text) return nil: sample values are only enum-like hints for routing and
-// WHERE-clause generation, so judging cardinality from a bounded scan is enough.
-func sampleValues(ctx context.Context, tx pgx.Tx, table, column string, scanRows int) ([]string, error) {
-	col := pgx.Identifier{column}.Sanitize()
-	q := fmt.Sprintf(
-		`select distinct v::text from (select %s as v from public.%s where %s is not null limit %d) s limit %d`,
-		col, pgx.Identifier{table}.Sanitize(), col, scanRows, sampleCardinalityMax+1,
-	)
-	rows, err := tx.Query(ctx, q)
-	if err != nil {
-		return nil, fmt.Errorf("postgres: sample %s.%s: %w", table, column, err)
-	}
-	defer rows.Close()
-
-	var vals []string
-	for rows.Next() {
-		var v string
-		if err := rows.Scan(&v); err != nil {
-			return nil, fmt.Errorf("postgres: scan sample %s.%s: %w", table, column, err)
-		}
-		vals = append(vals, v)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(vals) > sampleCardinalityMax {
-		return nil, nil // high-cardinality: not a useful hint
-	}
-	if len(vals) > sampleLimit {
-		vals = vals[:sampleLimit]
-	}
-	return vals, nil
-}
 
 // Validate runs the structural allowlist (safety.Guard) and strips a trailing
 // semicolon. It does not look for or inject LIMIT: Execute enforces the row cap
@@ -318,7 +133,7 @@ func (c *Connector) execute(ctx context.Context, query string) (connector.Result
 	}
 	defer tx.Rollback(context.Background())
 
-	rows, err := tx.Query(ctx, capRows(query, c.policy.RowCap+1))
+	rows, err := tx.Query(ctx, capRows(query, c.policy.RowCap+1), textResults)
 	if err != nil {
 		return res, fmt.Errorf("postgres: execute: %w", err)
 	}
@@ -328,12 +143,9 @@ func (c *Connector) execute(ctx context.Context, query string) (connector.Result
 		res.Columns = append(res.Columns, fd.Name)
 	}
 	for rows.Next() {
-		vals, err := rows.Values()
+		vals, err := jsonRow(rows)
 		if err != nil {
 			return res, fmt.Errorf("postgres: read row: %w", err)
-		}
-		for i := range vals {
-			vals[i] = normalize(vals[i])
 		}
 		res.Rows = append(res.Rows, vals)
 	}
@@ -354,13 +166,15 @@ func capRows(query string, limit int) string {
 }
 
 // beginReadOnly opens a read-only transaction whose statements the database
-// stops after timeout, or soon after this client disconnects.
+// stops after timeout, or soon after this client disconnects. Dates print as ISO.
 func (c *Connector) beginReadOnly(ctx context.Context, timeout time.Duration) (pgx.Tx, error) {
 	tx, err := c.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, fmt.Errorf("postgres: begin read-only tx: %w", err)
 	}
-	q := `select set_config('statement_timeout', $1, true)`
+	// DateStyle ISO keeps dates unambiguous (2026-02-01) whatever the role or
+	// database default; it leaves the day/month order for parsing input alone.
+	q := `select set_config('statement_timeout', $1, true), set_config('DateStyle', 'ISO', true)`
 	args := []any{strconv.FormatInt(timeout.Milliseconds(), 10)}
 	if c.serverVersion >= minClientCheckVersion {
 		q += `, set_config('client_connection_check_interval', $2, true)`
@@ -403,27 +217,4 @@ func (c *Connector) classify(ctx context.Context, err error, elapsed, timeout ti
 func (c *Connector) Close() error {
 	c.pool.Close()
 	return nil
-}
-
-// normalize converts pgx/pgtype values into JSON-friendly Go types so results
-// serialize cleanly over MCP and print cleanly in the CLI.
-func normalize(v any) any {
-	switch x := v.(type) {
-	case nil:
-		return nil
-	case []byte:
-		return string(x)
-	case time.Time:
-		return x.Format(time.RFC3339)
-	case pgtype.Numeric:
-		if f, err := x.Float64Value(); err == nil && f.Valid {
-			return f.Float64
-		}
-		if dv, err := x.Value(); err == nil {
-			return dv
-		}
-		return nil
-	default:
-		return v
-	}
 }

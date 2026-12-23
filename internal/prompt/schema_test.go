@@ -8,12 +8,14 @@ import (
 	"querylynx/internal/schema"
 )
 
+func rows(n int64) *int64 { return &n }
+
 func TestSchemaRendersDescriptions(t *testing.T) {
 	s := schema.Schema{Tables: []schema.Table{
 		{
 			Name:        "vehicles",
 			Description: "Registered vehicles.",
-			RowCount:    4,
+			RowCount:    rows(4),
 			Columns: []schema.Column{
 				{Name: "id", DataType: "bigint"},
 				{
@@ -26,7 +28,7 @@ func TestSchemaRendersDescriptions(t *testing.T) {
 		},
 		{
 			Name:     "trips",
-			RowCount: 6,
+			RowCount: rows(6),
 			Columns: []schema.Column{
 				{Name: "vehicle_id", DataType: "bigint", Description: "   "},
 			},
@@ -46,8 +48,8 @@ func TestSchemaRendersDescriptions(t *testing.T) {
 
 func TestSchemaMarksEstimatedRowCounts(t *testing.T) {
 	got := prompt.Schema(schema.Schema{Tables: []schema.Table{
-		{Name: "events", RowCount: 2500000, RowCountEstimated: true},
-		{Name: "users", RowCount: 12},
+		{Name: "events", RowCount: rows(2500000), RowCountEstimated: true},
+		{Name: "users", RowCount: rows(12)},
 	}})
 	for _, want := range []string{"Table events (~2500000 rows):", "Table users (12 rows):"} {
 		if !strings.Contains(got, want) {
