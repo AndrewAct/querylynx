@@ -50,7 +50,16 @@ func New(ctx context.Context, cfg connector.Config) (*Connector, error) {
 	if err := policy.Validate(); err != nil {
 		return nil, fmt.Errorf("postgres: %w", err)
 	}
-	pool, err := pgxpool.New(ctx, cfg.DSN)
+	poolConfig, err := pgxpool.ParseConfig(cfg.DSN)
+	if err != nil {
+		return nil, fmt.Errorf("postgres: parse connection string: %w", err)
+	}
+	// Leave no named prepared statement on the server. A transaction pooler
+	// (Supabase port 6543) hands the server connection to another client after
+	// each transaction, and that client's statement of the same name then fails.
+	// Unlike the simple protocol, this mode still refuses two statements in one query.
+	poolConfig.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: open pool: %w", err)
 	}
