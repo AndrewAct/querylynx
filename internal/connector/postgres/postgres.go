@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"querylynx/internal/connector"
@@ -318,7 +317,7 @@ func (c *Connector) execute(ctx context.Context, query string) (connector.Result
 	}
 	defer tx.Rollback(context.Background())
 
-	rows, err := tx.Query(ctx, capRows(query, c.policy.RowCap+1))
+	rows, err := tx.Query(ctx, capRows(query, c.policy.RowCap+1), textResults)
 	if err != nil {
 		return res, fmt.Errorf("postgres: execute: %w", err)
 	}
@@ -328,12 +327,9 @@ func (c *Connector) execute(ctx context.Context, query string) (connector.Result
 		res.Columns = append(res.Columns, fd.Name)
 	}
 	for rows.Next() {
-		vals, err := rows.Values()
+		vals, err := jsonRow(rows)
 		if err != nil {
 			return res, fmt.Errorf("postgres: read row: %w", err)
-		}
-		for i := range vals {
-			vals[i] = normalize(vals[i])
 		}
 		res.Rows = append(res.Rows, vals)
 	}
@@ -354,13 +350,15 @@ func capRows(query string, limit int) string {
 }
 
 // beginReadOnly opens a read-only transaction whose statements the database
-// stops after timeout, or soon after this client disconnects.
+// stops after timeout, or soon after this client disconnects. Dates print as ISO.
 func (c *Connector) beginReadOnly(ctx context.Context, timeout time.Duration) (pgx.Tx, error) {
 	tx, err := c.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, fmt.Errorf("postgres: begin read-only tx: %w", err)
 	}
-	q := `select set_config('statement_timeout', $1, true)`
+	// DateStyle ISO keeps dates unambiguous (2026-02-01) whatever the role or
+	// database default; it leaves the day/month order for parsing input alone.
+	q := `select set_config('statement_timeout', $1, true), set_config('DateStyle', 'ISO', true)`
 	args := []any{strconv.FormatInt(timeout.Milliseconds(), 10)}
 	if c.serverVersion >= minClientCheckVersion {
 		q += `, set_config('client_connection_check_interval', $2, true)`
@@ -403,27 +401,4 @@ func (c *Connector) classify(ctx context.Context, err error, elapsed, timeout ti
 func (c *Connector) Close() error {
 	c.pool.Close()
 	return nil
-}
-
-// normalize converts pgx/pgtype values into JSON-friendly Go types so results
-// serialize cleanly over MCP and print cleanly in the CLI.
-func normalize(v any) any {
-	switch x := v.(type) {
-	case nil:
-		return nil
-	case []byte:
-		return string(x)
-	case time.Time:
-		return x.Format(time.RFC3339)
-	case pgtype.Numeric:
-		if f, err := x.Float64Value(); err == nil && f.Valid {
-			return f.Float64
-		}
-		if dv, err := x.Value(); err == nil {
-			return dv
-		}
-		return nil
-	default:
-		return v
-	}
 }

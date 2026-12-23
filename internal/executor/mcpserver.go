@@ -56,6 +56,7 @@ func NewMCPServer(svc *Service, rec *trace.Recorder) *mcp.Server {
 	policy := svc.Policy()
 	executeDesc := fmt.Sprintf("Validate and read-only-execute one SELECT query. This is the security boundary. "+
 		"At most %d rows are returned; Truncated=true means the query produced more, so aggregate or filter. "+
+		"An integer or numeric with more than 15 significant digits arrives as a string, so no digit is lost. "+
 		"The database stops a query after %v. A failure returns error.code, error.retryable, and error.hint: "+
 		"rewrite the query only when retryable is true. %s %s", policy.RowCap, policy.StatementTimeout, traceUsage, conns)
 	mcp.AddTool(s, &mcp.Tool{
