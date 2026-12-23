@@ -36,8 +36,10 @@ func NewMCPServer(svc *Service, rec *trace.Recorder) *mcp.Server {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name: protocol.ToolIntrospect,
-		Description: "Describe a database: tables, columns, types, table and column descriptions from the database catalog, " +
-			"foreign keys, row counts (\"~\" marks an estimate), and sample values. Read the descriptions before writing SQL: " +
+		Description: "Describe a database: tables and views in every schema the role can read, columns, types, table and column " +
+			"descriptions from the database catalog, foreign keys, row counts, and sample values. " +
+			"Views have neither row counts (null means not counted) nor sample values. " +
+			"Use each table's Name as given: it includes the schema when a query needs it. Read the descriptions before writing SQL: " +
 			"they define codes and units the names do not. " + traceUsage + " " + conns,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in protocol.IntrospectInput) (*mcp.CallToolResult, any, error) {
 		call := startCall(traces.of(req.Session), protocol.ToolIntrospect, in.Connection, in.TraceID, in.Question)

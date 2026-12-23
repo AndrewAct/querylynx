@@ -17,11 +17,7 @@ import (
 func Schema(s schema.Schema) string {
 	var b strings.Builder
 	for _, t := range s.Tables {
-		approx := ""
-		if t.RowCountEstimated {
-			approx = "~"
-		}
-		fmt.Fprintf(&b, "Table %s (%s%d rows):", t.Name, approx, t.RowCount)
+		b.WriteString(heading(t))
 		if d := oneLine(t.Description); d != "" {
 			b.WriteString(" " + d)
 		}
@@ -48,6 +44,18 @@ func Schema(s schema.Schema) string {
 		}
 	}
 	return b.String()
+}
+
+// heading names a table with its row count, or a view, which has none.
+func heading(t schema.Table) string {
+	switch t.Kind {
+	case schema.KindView:
+		return fmt.Sprintf("View %s:", t.Name)
+	case schema.KindMaterializedView:
+		return fmt.Sprintf("Materialized view %s:", t.Name)
+	default:
+		return fmt.Sprintf("Table %s (%s rows):", t.Name, t.RowCountText())
+	}
 }
 
 // oneLine collapses whitespace so a multi-line catalog comment cannot break the

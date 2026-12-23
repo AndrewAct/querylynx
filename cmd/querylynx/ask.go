@@ -101,7 +101,7 @@ func startSession(ctx context.Context, client *executorclient.Client, name, dial
 
 	fmt.Printf("\n✓ connected (%s) — found %d tables\n", sess.Dialect, len(sess.Schema.Tables))
 	for _, t := range sess.Schema.Tables {
-		fmt.Printf("    %-24s %s rows\n", t.Name, rowCount(t))
+		fmt.Printf("    %-24s %s rows\n", t.Name, t.RowCountText())
 	}
 	return sess
 }
@@ -272,7 +272,7 @@ func printSchema(s schema.Schema) {
 		for i, c := range t.Columns {
 			cols[i] = c.Name
 		}
-		fmt.Printf("  %-24s (%s rows): %s\n", t.Name, rowCount(t), strings.Join(cols, ", "))
+		fmt.Printf("  %-24s (%s rows): %s\n", t.Name, t.RowCountText(), strings.Join(cols, ", "))
 	}
 }
 
@@ -363,12 +363,4 @@ func orDefault(s, fallback string) string {
 		return fallback
 	}
 	return s
-}
-
-// rowCount renders a table's row count, marking a catalog estimate with "~".
-func rowCount(t schema.Table) string {
-	if t.RowCountEstimated {
-		return fmt.Sprintf("~%d", t.RowCount)
-	}
-	return strconv.FormatInt(t.RowCount, 10)
 }

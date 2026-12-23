@@ -30,7 +30,7 @@ var (
 func ValidateTables(query string, s schema.Schema) error {
 	known := make(map[string]bool, len(s.Tables))
 	for _, t := range s.Tables {
-		known[strings.ToLower(t.Name)] = true
+		known[strings.ToLower(normalizeTableRef(t.Name))] = true
 	}
 	// CTE names defined in this query are valid references.
 	for _, m := range cteRe.FindAllStringSubmatch(query, -1) {

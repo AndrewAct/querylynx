@@ -188,8 +188,12 @@ from the phases below; anything not listed waits until after it.
       and lost its trace event. Results now use Postgres's own text; an integer or
       numeric past 15 significant digits is sent as a string.
       `TestPostgresValuesReachJSONUnchanged` covers the types.
-- [ ] Discover views, materialized views, and schemas other than `public`. Today
-      `ads.campaigns` can be queried but `introspect` does not list it.
+- [x] Discover views, materialized views, and schemas other than `public`, limited
+      to what the role can read. A partitioned table is listed once; a view has no
+      row count (`null`) or sample values, because reading it can be expensive.
+      Fixed along the way: foreign keys came from `information_schema`, which
+      hides them from a read-only role, so agents using the recommended role never
+      saw one. `TestPostgresDiscoveryListsWhatTheRoleCanRead` covers these.
 - [ ] Add two small fixtures to CI: e-commerce (UUID keys, refunds, several
       currencies, a view) and advertising (its own `ads` schema, amounts in
       micros, click-through rate with zero impressions, duplicate attribution).
@@ -205,10 +209,10 @@ from the phases below; anything not listed waits until after it.
       publish the pass rates in the README.
 - [ ] Release to GitHub Releases, a Homebrew tap, and a curl installer. Use a
       formula rather than a cask, and test the install on a clean Mac.
-- [ ] Sign and notarize the macOS binaries with a Developer ID certificate.
-      Neither brew nor curl needs it; it avoids a keychain prompt per connection
-      after every upgrade. If the certificate is not ready, release without it and
-      say so in the README.
+- [ ] Sign the macOS binaries with the Developer ID certificate (created
+      2026-12-23). Neither brew nor curl needs it; it should avoid a keychain
+      prompt per connection after every upgrade, which is still to be verified.
+      Notarization waits: it matters mainly for downloads through a browser.
 
 After v0.1.0: `describe_tables`, `querylynx trace`, `report_answer`, the truncation
 evaluation, and MySQL.

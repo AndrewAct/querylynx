@@ -11,6 +11,7 @@ import (
 
 	"querylynx/internal/connector"
 	"querylynx/internal/executorclient"
+	"querylynx/internal/schema"
 )
 
 func TestPostgresFleet(t *testing.T) {
@@ -23,13 +24,13 @@ func TestPostgresFleet(t *testing.T) {
 	t.Cleanup(cancel)
 	client := dialExecutor(ctx, t, connector.ExecutionPolicy{})
 
-	schema, err := client.Introspect(ctx, connID)
+	discovered, err := client.Introspect(ctx, connID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	counts := make(map[string]int64, len(schema.Tables))
-	for _, table := range schema.Tables {
-		counts[table.Name] = table.RowCount
+	counts := make(map[string]int64, len(discovered.Tables))
+	for _, table := range discovered.Tables {
+		counts[table.Name] = rowCount(t, table)
 	}
 	wantCounts := map[string]int64{"vehicles": 4, "charging_sessions": 5, "trips": 6}
 	if !reflect.DeepEqual(counts, wantCounts) {
@@ -39,7 +40,7 @@ func TestPostgresFleet(t *testing.T) {
 	// Catalog comments must reach the MCP client: status and energy_used are
 	// uninterpretable without them.
 	descriptions := map[string]string{}
-	for _, table := range schema.Tables {
+	for _, table := range discovered.Tables {
 		descriptions[table.Name] = table.Description
 		for _, column := range table.Columns {
 			descriptions[table.Name+"."+column.Name] = column.Description
@@ -54,6 +55,19 @@ func TestPostgresFleet(t *testing.T) {
 		if got := descriptions[key]; got != want {
 			t.Errorf("description of %s = %q, want %q", key, got, want)
 		}
+	}
+
+	// The fixture's reader has only SELECT, the role foreign keys must reach.
+	foreignKeys := map[string][]schema.ForeignKey{}
+	for _, table := range discovered.Tables {
+		if table.ForeignKeys != nil {
+			foreignKeys[table.Name] = table.ForeignKeys
+		}
+	}
+	toVehicle := []schema.ForeignKey{{Column: "vehicle_id", RefTable: "vehicles", RefColumn: "id"}}
+	wantForeignKeys := map[string][]schema.ForeignKey{"charging_sessions": toVehicle, "trips": toVehicle}
+	if !reflect.DeepEqual(foreignKeys, wantForeignKeys) {
+		t.Errorf("foreign keys %v, want %v", foreignKeys, wantForeignKeys)
 	}
 
 	checkReferenceQueries(ctx, t, client, connID, []referenceQuery{
@@ -147,6 +161,15 @@ func TestPostgresFleet(t *testing.T) {
 // TestPostgresShop checks the repair-shop fixture, the second database of the
 // multi-database demo: its catalog comments reach the client, and reference
 // queries that depend on them return exact results.
+// rowCount returns a table's exact row count.
+func rowCount(t *testing.T, table schema.Table) int64 {
+	t.Helper()
+	if table.RowCount == nil || table.RowCountEstimated {
+		t.Fatalf("%s: row count %s, want an exact count", table.Name, table.RowCountText())
+	}
+	return *table.RowCount
+}
+
 func TestPostgresShop(t *testing.T) {
 	if os.Getenv("QUERYLYNX_SHOP_TEST_DSN") == "" {
 		t.Skip("QUERYLYNX_SHOP_TEST_DSN is unset; see the README quickstart")
@@ -155,19 +178,19 @@ func TestPostgresShop(t *testing.T) {
 	t.Cleanup(cancel)
 	client := dialExecutor(ctx, t, connector.ExecutionPolicy{})
 
-	schema, err := client.Introspect(ctx, shopConnID)
+	discovered, err := client.Introspect(ctx, shopConnID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	counts := map[string]int64{}
-	for _, table := range schema.Tables {
-		counts[table.Name] = table.RowCount
+	for _, table := range discovered.Tables {
+		counts[table.Name] = rowCount(t, table)
 	}
 	if want := map[string]int64{"repair_tickets": 7}; !reflect.DeepEqual(counts, want) {
 		t.Fatalf("discovered table counts %v, want %v", counts, want)
 	}
 	descriptions := map[string]string{}
-	for _, column := range schema.Tables[0].Columns {
+	for _, column := range discovered.Tables[0].Columns {
 		descriptions[column.Name] = column.Description
 	}
 	for column, want := range map[string]string{
