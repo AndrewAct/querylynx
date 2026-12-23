@@ -306,7 +306,7 @@ make binary        # build bin/querylynx
 CGO_ENABLED=0 make check  # build as on Linux, without the macOS keychain: connect uses the password file
 ```
 
-[GitHub Actions](.github/workflows/ci.yml) runs both on pull requests and pushes to `main`. The Postgres check uses a fresh PostgreSQL 17 service container with the quickstart fixtures and the store above. [Test runs](docs/test-runs.md) records which databases passed and how to repeat each run. See [AGENTS.md](AGENTS.md) for shared project decisions and [ROADMAP.md](ROADMAP.md) for milestone acceptance criteria.
+[GitHub Actions](.github/workflows/ci.yml) runs both on pull requests and pushes to `main`. The Postgres check runs on PostgreSQL 15 to 18, each in a fresh service container with the quickstart fixtures and the store above. [Test runs](docs/test-runs.md) records which databases passed and how to repeat each run. See [AGENTS.md](AGENTS.md) for shared project decisions and [ROADMAP.md](ROADMAP.md) for milestone acceptance criteria.
 
 ## License
 

@@ -14,11 +14,12 @@ host name, connection string, or password.
 | Supabase, PostgreSQL 17.12, session pooler | Pass; 1 test skipped (2026-12-23) | `815e224` plus uncommitted changes |
 | Supabase, PostgreSQL 17.12, transaction pooler | Pass; 7 tests skipped (2026-12-23) | `815e224` plus uncommitted changes |
 | Supabase, direct connection | Not run | |
-| PostgreSQL 15, 16, 18 | Not run | |
+| PostgreSQL 15 to 18, GitHub CI | Runs on every pull request; see its checks | The pull request |
 | TimescaleDB | Not run | |
 | CockroachDB | Not run | |
 
-GitHub CI has not run on this code either: the branch is not pushed.
+GitHub CI first passed on this code on 2026-12-23, at `4265991` on PostgreSQL 17: 22 tests,
+nothing skipped. After that commit it runs once per version, 15 to 18.
 
 ## What the tests check
 

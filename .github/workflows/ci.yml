@@ -12,9 +12,13 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false # show the result for every version, not only the first failure
+      matrix:
+        postgres: [15, 16, 17, 18]
     services:
       postgres:
-        image: postgres:17
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_DB: querylynx_test
           POSTGRES_PASSWORD: fixture-admin
