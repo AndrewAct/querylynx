@@ -37,7 +37,7 @@ func NewMCPServer(svc *Service, rec *trace.Recorder) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: protocol.ToolIntrospect,
 		Description: "Describe a database: tables and views in every schema the role can read, columns, types, table and column " +
-			"descriptions from the database catalog, foreign keys, row counts, and sample values. " +
+			"descriptions from the database catalog, foreign keys, row counts, and sample values for columns whose values repeat, such as a status. " +
 			"Views have neither row counts (null means not counted) nor sample values. " +
 			"Use each table's Name as given: it includes the schema when a query needs it. Read the descriptions before writing SQL: " +
 			"they define codes and units the names do not. " + traceUsage + " " + conns,

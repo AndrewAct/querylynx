@@ -25,6 +25,7 @@ const (
 type relation struct {
 	oid         uint32
 	ident       string // quoted and schema-qualified, safe to place in SQL
+	estimate    int64  // the planner's row count (pg_class.reltuples)
 	partitioned bool
 }
 
@@ -34,7 +35,8 @@ type relation struct {
 //
 // Discovery runs in one read-only transaction bounded by the policy's discovery
 // timeout, and every count or sample reads at most scanRows rows, so its cost
-// does not grow with table size. A view is never read: its query can be
+// does not grow with table size. Counts and samples travel in one batch, so its
+// cost does not grow with the distance to the server either. A view is never read: its query can be
 // arbitrarily expensive before it returns a first row, and a materialized view
 // may not be populated.
 func (c *Connector) Introspect(ctx context.Context) (schema.Schema, error) {
@@ -69,21 +71,8 @@ func (c *Connector) introspect(ctx context.Context) (schema.Schema, error) {
 		return out, err
 	}
 
-	for i, rel := range relations {
-		t := &out.Tables[i]
-		if t.Kind != schema.KindTable {
-			continue
-		}
-		if err := c.countRows(ctx, tx, t, rel); err != nil {
-			return out, err
-		}
-		for j := range t.Columns {
-			samples, err := sampleValues(ctx, tx, rel, t.Columns[j].Name, c.scanRows)
-			if err != nil {
-				return out, err
-			}
-			t.Columns[j].SampleValues = samples
-		}
+	if err := c.readTables(ctx, tx, &out, relations); err != nil {
+		return out, err
 	}
 	return out, nil
 }
@@ -93,6 +82,9 @@ func (c *Connector) introspect(ctx context.Context) (schema.Schema, error) {
 //
 //   - It reads pg_catalog because information_schema omits materialized views.
 //   - A partitioned table is listed once, without its partitions.
+//   - Supabase's internal schemas (auth, storage, vault, ...) are left out: an
+//     owner can read password hashes there. They are recognized by their owner,
+//     because a user may have an auth schema of their own.
 //   - Relations an extension installed (such as pg_stat_statements) are left out:
 //     they are not the user's data.
 //   - A table in public keeps its bare name, unless search_path would resolve
@@ -106,6 +98,7 @@ func introspectColumns(ctx context.Context, tx pgx.Tx, out *schema.Schema) ([]re
 		       end,
 		       quote_ident(n.nspname) || '.' || quote_ident(c.relname),
 		       c.relkind::text,
+		       c.reltuples::bigint,
 		       coalesce(obj_description(c.oid, 'pg_class'), ''),
 		       a.attname,
 		       format_type(a.atttypid, a.atttypmod),
@@ -119,6 +112,7 @@ func introspectColumns(ctx context.Context, tx pgx.Tx, out *schema.Schema) ([]re
 		  and not c.relispartition
 		  and n.nspname <> 'information_schema'
 		  and n.nspname not like 'pg\_%'
+		  and pg_get_userbyid(n.nspowner) <> 'supabase_admin'
 		  and has_schema_privilege(n.oid, 'USAGE')
 		  and has_column_privilege(c.oid, a.attnum, 'SELECT')
 		  and not exists (
@@ -139,8 +133,8 @@ func introspectColumns(ctx context.Context, tx pgx.Tx, out *schema.Schema) ([]re
 		var table schema.Table
 		var column schema.Column
 		var relkind string
-		if err := rows.Scan(&rel.oid, &table.Name, &rel.ident, &relkind, &table.Description,
-			&column.Name, &column.DataType, &column.Nullable, &column.Description); err != nil {
+		if err := rows.Scan(&rel.oid, &table.Name, &rel.ident, &relkind, &rel.estimate,
+			&table.Description, &column.Name, &column.DataType, &column.Nullable, &column.Description); err != nil {
 			return nil, fmt.Errorf("postgres: scan column: %w", err)
 		}
 		// Rows arrive grouped by table, so a new oid starts the next table.
@@ -215,75 +209,98 @@ func introspectForeignKeys(ctx context.Context, tx pgx.Tx, out *schema.Schema, r
 	return nil
 }
 
-// countRows counts up to scanRows rows exactly. A larger table reports the
-// planner's estimate, or the scanned lower bound when that is higher, as for a
-// table that has never been analyzed.
-func (c *Connector) countRows(ctx context.Context, tx pgx.Tx, t *schema.Table, rel relation) error {
-	var count int64
-	q := fmt.Sprintf(`select count(*) from (select 1 from %s limit %d) s`, rel.ident, c.scanRows+1)
-	if err := tx.QueryRow(ctx, q).Scan(&count); err != nil {
-		return fmt.Errorf("postgres: count %s: %w", t.Name, err)
-	}
-	if count > int64(c.scanRows) {
-		estimate, err := estimateRows(ctx, tx, rel)
-		if err != nil {
-			return fmt.Errorf("postgres: estimate %s: %w", t.Name, err)
+// readTables fills in row counts and sample values. It sends every query in one
+// batch: waiting for each answer before sending the next takes a network round
+// trip per column.
+func (c *Connector) readTables(ctx context.Context, tx pgx.Tx, out *schema.Schema, relations []relation) error {
+	batch := &pgx.Batch{}
+	for i, rel := range relations {
+		t := &out.Tables[i]
+		if t.Kind != schema.KindTable {
+			continue
 		}
-		count, t.RowCountEstimated = max(estimate, count), true
+		c.queueCount(batch, t, rel)
+		for j := range t.Columns {
+			c.queueSamples(batch, &t.Columns[j], rel)
+		}
 	}
-	t.RowCount = &count
+	// Close runs the queued callbacks and returns the first error.
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return fmt.Errorf("postgres: read tables: %w", err)
+	}
+
+	for i, rel := range relations {
+		t := &out.Tables[i]
+		if rel.partitioned && t.RowCountEstimated {
+			if err := estimatePartitions(ctx, tx, t, rel); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
-// estimateRows reads the planner's row estimate (pg_class.reltuples). Autovacuum
-// analyzes partitions but not their parent, so a partitioned table adds up its
-// partitions; -1 marks one never analyzed.
-func estimateRows(ctx context.Context, tx pgx.Tx, rel relation) (int64, error) {
-	q := `select reltuples::bigint from pg_catalog.pg_class where oid = $1`
-	if rel.partitioned {
-		q = `select coalesce(sum(greatest(c.reltuples, 0)), 0)::bigint
-		     from pg_partition_tree($1::oid::regclass) p
-		     join pg_catalog.pg_class c on c.oid = p.relid
-		     where p.isleaf`
-	}
-	var estimate int64
-	err := tx.QueryRow(ctx, q, rel.oid).Scan(&estimate)
-	return estimate, err
+// queueCount counts up to scanRows rows exactly. A larger table reports the
+// planner's estimate, or the scanned lower bound when that is higher, as for a
+// table that has never been analyzed.
+func (c *Connector) queueCount(batch *pgx.Batch, t *schema.Table, rel relation) {
+	q := fmt.Sprintf(`select count(*) from (select 1 from %s limit %d) s`, rel.ident, c.scanRows+1)
+	batch.Queue(q).QueryRow(func(row pgx.Row) error {
+		var count int64
+		if err := row.Scan(&count); err != nil {
+			return fmt.Errorf("count %s: %w", rel.ident, err)
+		}
+		if count > int64(c.scanRows) {
+			count, t.RowCountEstimated = max(rel.estimate, count), true
+		}
+		t.RowCount = &count
+		return nil
+	})
 }
 
-// sampleValues returns up to sampleLimit distinct values for a column, but only
-// if the column is low-cardinality (<= sampleCardinalityMax distinct among the
-// first scanRows non-null values). High-card columns (ids, timestamps, free
-// text) return nil: sample values are only enum-like hints for routing and
-// WHERE-clause generation, so judging cardinality from a bounded scan is enough.
-func sampleValues(ctx context.Context, tx pgx.Tx, rel relation, column string, scanRows int) ([]string, error) {
-	col := pgx.Identifier{column}.Sanitize()
-	q := fmt.Sprintf(
-		`select distinct v::text from (select %s as v from %s where %s is not null limit %d) s limit %d`,
-		col, rel.ident, col, scanRows, sampleCardinalityMax+1,
-	)
-	rows, err := tx.Query(ctx, q)
-	if err != nil {
-		return nil, fmt.Errorf("postgres: sample %s.%s: %w", rel.ident, column, err)
+// estimatePartitions replaces a partitioned table's estimate with the sum of its
+// partitions': autovacuum analyzes them but not their parent. A partition never
+// analyzed has -1.
+func estimatePartitions(ctx context.Context, tx pgx.Tx, t *schema.Table, rel relation) error {
+	const q = `
+		select coalesce(sum(greatest(c.reltuples, 0)), 0)::bigint
+		from pg_partition_tree($1::oid::regclass) p
+		join pg_catalog.pg_class c on c.oid = p.relid
+		where p.isleaf`
+	var estimate int64
+	if err := tx.QueryRow(ctx, q, rel.oid).Scan(&estimate); err != nil {
+		return fmt.Errorf("postgres: estimate %s: %w", rel.ident, err)
 	}
-	defer rows.Close()
+	*t.RowCount = max(estimate, *t.RowCount)
+	return nil
+}
 
-	var vals []string
-	for rows.Next() {
-		var v string
-		if err := rows.Scan(&v); err != nil {
-			return nil, fmt.Errorf("postgres: scan sample %s.%s: %w", rel.ident, column, err)
+// queueSamples reads up to sampleLimit distinct values of a column, judging it by
+// its first scanRows non-null values. Sample values are hints for enum-like
+// columns such as a status, and they reach the model, so a column gets none when
+//
+//   - it has more than sampleCardinalityMax distinct values, or
+//   - no value repeats, as in names, emails, tokens, and password hashes. In a
+//     small table those would pass the first rule.
+func (c *Connector) queueSamples(batch *pgx.Batch, column *schema.Column, rel relation) {
+	col := pgx.Identifier{column.Name}.Sanitize()
+	q := fmt.Sprintf(`
+		select v from (
+		    select v::text as v,
+		           count(*) over () as distinct_values,
+		           sum(count(*)) over () as values_read
+		    from (select %s as v from %s where %s is not null limit %d) scanned
+		    group by v::text
+		) counted
+		where distinct_values <= %d and distinct_values < values_read
+		order by v limit %d`,
+		col, rel.ident, col, c.scanRows, sampleCardinalityMax, sampleLimit)
+	batch.Queue(q).Query(func(rows pgx.Rows) error {
+		samples, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return fmt.Errorf("sample %s.%s: %w", rel.ident, column.Name, err)
 		}
-		vals = append(vals, v)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(vals) > sampleCardinalityMax {
-		return nil, nil // high-cardinality: not a useful hint
-	}
-	if len(vals) > sampleLimit {
-		vals = vals[:sampleLimit]
-	}
-	return vals, nil
+		column.SampleValues = samples
+		return nil
+	})
 }

@@ -39,8 +39,7 @@ func TestPostgresDiscoveryReadsBoundedRows(t *testing.T) {
 			}
 			for _, col := range table.Columns {
 				if col.Name == "model" {
-					got := slices.Clone(col.SampleValues)
-					slices.Sort(got)
+					got := col.SampleValues
 					if want := []string{"model_3", "model_s", "model_y"}; !slices.Equal(got, want) {
 						t.Errorf("vehicles.model samples %v, want %v", got, want)
 					}
@@ -87,7 +86,7 @@ const discoverySetup = `
 	create materialized view ads.totals as select count(*) as events from ads.events with no data;
 
 	create table ads."Odd Name" ("Mixed Case" text);
-	insert into ads."Odd Name" values ('x');
+	insert into ads."Odd Name" values ('x'), ('x'), ('y');
 
 	create schema private;
 	create table private.salaries (amount numeric);
@@ -106,9 +105,9 @@ func TestPostgresDiscoveryListsWhatTheRoleCanRead(t *testing.T) {
 
 	const want = `Table regions (2 rows):
   - country text [e.g. US]
-  - code text [e.g. CA, NY]
-Table ads.Odd Name (1 rows):
-  - Mixed Case text NULL [e.g. x]
+  - code text
+Table ads.Odd Name (3 rows):
+  - Mixed Case text NULL [e.g. x, y]
 Table ads.campaigns (0 rows): One row per campaign.
   - id bigint
   - country text -> regions.country
@@ -122,6 +121,69 @@ Table ads.events (0 rows):
   - day date
 Materialized view ads.totals:
   - events bigint NULL
+`
+	if got := discover(t, readerDSN, discoveryScanRows); got != want {
+		t.Errorf("discovered:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestPostgresDiscoverySamplesOnlyRepeatedValues: a small table must not send
+// its users' emails and password hashes to the model as sample values.
+func TestPostgresDiscoverySamplesOnlyRepeatedValues(t *testing.T) {
+	readerDSN, writer := scratchDatabase(t)
+	_, err := writer.Exec(context.Background(), fmt.Sprintf(`
+		create table public.users (email text, password_hash text, plan text, note text);
+		insert into public.users values
+			('a@example.com', 'hash-a', 'free', null),
+			('b@example.com', 'hash-b', 'free', 'only one'),
+			('c@example.com', 'hash-c', 'pro', null);
+		grant select on public.users to %s;`, readerRole(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const want = `Table users (3 rows):
+  - email text NULL
+  - password_hash text NULL
+  - plan text NULL [e.g. free, pro]
+  - note text NULL
+`
+	if got := discover(t, readerDSN, discoveryScanRows); got != want {
+		t.Errorf("discovered:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestPostgresDiscoverySkipsSupabaseSchemas imitates Supabase, whose internal
+// schemas belong to supabase_admin. A user's own auth schema must still show.
+func TestPostgresDiscoverySkipsSupabaseSchemas(t *testing.T) {
+	readerDSN, writer := scratchDatabase(t)
+	ctx := context.Background()
+	var exists bool
+	if err := writer.QueryRow(ctx, `select exists (select from pg_roles where rolname = 'supabase_admin')`).Scan(&exists); err != nil {
+		t.Fatal(err)
+	}
+	if exists {
+		t.Skip("supabase_admin exists: this is Supabase, which does not let us act as that role")
+	}
+	_, err := writer.Exec(ctx, fmt.Sprintf(`
+		create role supabase_admin;
+		create schema vault authorization supabase_admin;
+		create table vault.secrets (secret text);
+		create schema auth;
+		create table auth.sessions (id bigint);
+		grant usage on schema vault, auth to %[1]s;
+		grant select on vault.secrets, auth.sessions to %[1]s;`, readerRole(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := writer.Exec(ctx, "drop schema vault cascade; drop role supabase_admin"); err != nil {
+			t.Errorf("drop the imitation role: %v", err)
+		}
+	})
+
+	const want = `Table auth.sessions (0 rows):
+  - id bigint NULL
 `
 	if got := discover(t, readerDSN, discoveryScanRows); got != want {
 		t.Errorf("discovered:\n%s\nwant:\n%s", got, want)
@@ -142,7 +204,7 @@ func TestPostgresDiscoveryQualifiesShadowedPublicTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PGOPTIONS", "-c search_path=shop,public")
+	setDatabaseDefault(t, writer, "search_path = shop, public")
 
 	const want = `Table public.orders (0 rows):
   - id bigint NULL
@@ -193,11 +255,6 @@ func discover(t *testing.T, dsn string, scanRows int) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := range sc.Tables {
-		for j := range sc.Tables[i].Columns {
-			slices.Sort(sc.Tables[i].Columns[j].SampleValues) // DISTINCT has no order
-		}
-	}
 	return prompt.Schema(sc)
 }
 
@@ -246,12 +303,29 @@ func withDatabase(t *testing.T, dsn, database string) string {
 	return u.String()
 }
 
-// readerRole returns the read-only test role, quoted for SQL.
+// readerRole returns the read-only test role, quoted for SQL. It asks the server,
+// because a pooler's user name can differ from the role (Supabase adds the project).
 func readerRole(t *testing.T) string {
 	t.Helper()
-	cfg, err := pgx.ParseConfig(testDSN(t))
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, testDSN(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return pgx.Identifier{cfg.User}.Sanitize()
+	defer conn.Close(ctx)
+	var role string
+	if err := conn.QueryRow(ctx, "select current_user").Scan(&role); err != nil {
+		t.Fatal(err)
+	}
+	return pgx.Identifier{role}.Sanitize()
+}
+
+// setDatabaseDefault changes a setting for new connections to the scratch
+// database. Unlike a connection option, it also applies behind a pooler.
+func setDatabaseDefault(t *testing.T, writer *pgx.Conn, setting string) {
+	t.Helper()
+	database := pgx.Identifier{writer.Config().Database}.Sanitize()
+	if _, err := writer.Exec(context.Background(), "alter database "+database+" set "+setting); err != nil {
+		t.Fatal(err)
+	}
 }

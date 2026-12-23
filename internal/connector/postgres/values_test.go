@@ -74,9 +74,10 @@ func TestPostgresValuesReachJSONUnchanged(t *testing.T) {
 // TestPostgresDatesIgnoreTheRoleDateStyle: a role or database may default to
 // day-first dates, which a reader could take for month-first.
 func TestPostgresDatesIgnoreTheRoleDateStyle(t *testing.T) {
-	t.Setenv("PGOPTIONS", "-c datestyle=SQL,DMY")
+	readerDSN, writer := scratchDatabase(t)
+	setDatabaseDefault(t, writer, "datestyle = 'SQL, DMY'")
 	ctx := context.Background()
-	c, err := New(ctx, connector.Config{DSN: testDSN(t)})
+	c, err := New(ctx, connector.Config{DSN: readerDSN})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +90,7 @@ func TestPostgresDatesIgnoreTheRoleDateStyle(t *testing.T) {
 	if got := res.Rows[0][0]; got != "2026-02-01" {
 		t.Errorf("date %v, want 2026-02-01", got)
 	}
-	// DMY proves the session option arrived, so the check above means something.
+	// DMY proves the database default arrived, so the check above means something.
 	if got := res.Rows[0][1]; got != "ISO, DMY" {
 		t.Errorf("datestyle %v, want ISO, DMY", got)
 	}
