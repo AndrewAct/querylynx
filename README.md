@@ -263,3 +263,7 @@ CGO_ENABLED=0 make check  # build as on Linux, without the macOS keychain: conne
 ```
 
 [GitHub Actions](.github/workflows/ci.yml) runs both on pull requests and pushes to `main`. The Postgres check uses a fresh PostgreSQL 17 service container with the same fixture as the quickstart. See [AGENTS.md](AGENTS.md) for shared project decisions and [ROADMAP.md](ROADMAP.md) for milestone acceptance criteria.
+
+## License
+
+[Apache License 2.0](LICENSE)
