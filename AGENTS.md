@@ -68,5 +68,7 @@ acceptance criteria. Read `README.md` for the existing runnable workflow.
 ## Maintain this memory
 
 Record stable decisions here and progress in `ROADMAP.md`; keep setup in `README.md`.
+Record every database test run, its result, and how to repeat it in
+`docs/test-runs.md`; take compatibility claims in the README from there.
 Replace stale statements rather than appending session transcripts. Use independent
 code and public/synthetic data for public artifacts; keep workplace details out.

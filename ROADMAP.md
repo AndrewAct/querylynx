@@ -194,13 +194,28 @@ from the phases below; anything not listed waits until after it.
       Fixed along the way: foreign keys came from `information_schema`, which
       hides them from a read-only role, so agents using the recommended role never
       saw one. `TestPostgresDiscoveryListsWhatTheRoleCanRead` covers these.
-- [ ] Add two small fixtures to CI: e-commerce (UUID keys, refunds, several
+- [x] Add two small fixtures to CI: e-commerce (UUID keys, refunds, several
       currencies, a view) and advertising (its own `ads` schema, amounts in
       micros, click-through rate with zero impressions, duplicate attribution).
+      They share one database, `querylynx_store`, so conversions reference orders
+      across schemas. `TestPostgresStore` holds the reference answers.
 - [ ] Run the Postgres tests in CI on versions 15 to 18, not only 17.
+- [x] Work behind a transaction pooler. The driver left named prepared statements
+      on the server, so on Supabase port 6543 almost every call failed with
+      `prepared statement already exists`. It now leaves none;
+      `TestPostgresLeavesNoPreparedStatements` covers it without a pooler.
+- [x] Make discovery cheap over a network. It sent a query per column and waited for
+      each; counts and samples now travel in one batch (timings in
+      [test runs](docs/test-runs.md)).
+- [x] Keep sensitive values out of discovery. An owner connection on Supabase could
+      read emails and password hashes in `auth.users`. Schemas owned by
+      `supabase_admin` are no longer listed, and in any table a column gets sample
+      values only when some value repeats. This is not a privacy filter: a sensitive
+      value that repeats is still sampled, and the agent can still query whatever
+      the role can read, so the README recommends a restricted role.
 - [ ] Before the release, run them against TimescaleDB (a Postgres extension) and
-      CockroachDB (a separate database that speaks the Postgres protocol), and
-      rerun Supabase, including its transaction pooler. Check that the read-only
+      CockroachDB (a separate database that speaks the Postgres protocol). Supabase
+      passed on 2026-12-23, through both poolers ([test runs](docs/test-runs.md)). Check that the read-only
       transaction, timeout, and row cap hold on each. The README lists only
       databases that passed. YugabyteDB waits.
 - [ ] Make a failed reconnect leave the previous connection usable (details under

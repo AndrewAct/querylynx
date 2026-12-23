@@ -85,6 +85,25 @@ The tests run `querylynx mcp` over stdio and the executor over HTTP, discover th
 | Which vehicle is in maintenance? | `FLEET-03` (status code 2, defined by a column comment) |
 | How much battery energy did each vehicle that took a trip use? | `FLEET-01`: 13.5 kWh, `FLEET-02`: 14.4 kWh, `FLEET-03`: 9 kWh (stored in Wh) |
 
+### What QueryLynx connects with
+
+QueryLynx needs a **Postgres connection string** (also called a DSN or database URI), with a user and password:
+
+```text
+postgresql://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require
+```
+
+It does not accept API keys, project URLs, or access tokens, such as Supabase's `SUPABASE_URL`, publishable key, or secret key. Those are for a provider's web API, not for the database.
+
+| Provider | Where to find it |
+| --- | --- |
+| Neon | **Connect** in the project dashboard; choose the role and database |
+| Supabase | **Connect** at the top of the project, then **Session pooler** (port 5432) or **Transaction pooler** (port 6543). For your own role, write the user as `ROLE.PROJECT_REF` |
+
+- URL-encode special characters in the password; `@` becomes `%40`.
+- Use a role that can only read the tables you want to ask about. The owner's connection string works, and queries still run read-only, but your agent can then query everything the owner can read, including Supabase's `auth` tables, which `introspect` does not list.
+- `introspect` sends your agent up to five sample values per column, only for columns whose values repeat, such as a status or a currency. It skips columns where every value is different, such as emails and password hashes.
+
 ### 3. Connect the demo database
 
 Tools take a connection name, never a connection string. Build the binary:
@@ -255,14 +274,39 @@ Host agent (stdio) or HTTP client or ask CLI → MCP tools → Executor → Post
 
 ## Development
 
+### The store and advertising fixture
+
+A third fixture database covers what the fleet and shop do not: UUID keys, several currencies, partial refunds, a view, and a second schema. [store.sql](internal/executor/testdata/store.sql) puts an online store in `public`, and [ads.sql](internal/executor/testdata/ads.sql) adds its advertising data in `ads`. To load it, create a database `querylynx_store` as in [step 4](#4-add-a-second-database-the-repair-shop), set `QUERYLYNX_STORE_SEED_DSN` in `.env`, and run:
+
+```bash
+(
+  . ./.env
+  : "${QUERYLYNX_STORE_SEED_DSN:?set QUERYLYNX_STORE_SEED_DSN in .env first}"
+  psql "$QUERYLYNX_STORE_SEED_DSN" -X -v ON_ERROR_STOP=1 -f internal/executor/testdata/store.sql -f internal/executor/testdata/ads.sql
+)
+```
+
+Then set a password for `querylynx_store_ro` and put its connection string in `QUERYLYNX_STORE_TEST_DSN`.
+
+| Ask about the store | Expected answer | Common mistake |
+| --- | --- | --- |
+| What are net sales per currency? | EUR 45, JPY 13,500, USD 130 | USD 235: counts pending and cancelled orders |
+| What are gross sales and refunds per currency? | EUR 130.50 and 85.50, JPY 13,500 and 0, USD 165 and 35 | USD 285 gross: an order with two refunds is counted twice |
+| What is each campaign's click-through rate? | Brand search 2.5%, Winter video 0.2%, Retargeting 2%, Spring launch none | Brand search 3.33%: averages the daily rates |
+| How much did we spend on ads per channel? | Display $5.25, search $60.00, video $40.50 | Reads millionths of a dollar as dollars |
+| What net dollar sales does each campaign get by last click? | Brand search $85, Retargeting $45 | $260 in total: counts both attribution models |
+
+### Commands
+
 ```bash
 make check         # build, vet, and unit tests without a database or LLM key
-make test-postgres # stdio and HTTP MCP, execution-control, cancellation, and doctor checks against QUERYLYNX_TEST_DSN; with QUERYLYNX_SHOP_TEST_DSN, also the shop and two-database checks
+make test-postgres # stdio and HTTP MCP, execution-control, cancellation, and doctor checks against QUERYLYNX_TEST_DSN; with QUERYLYNX_SHOP_TEST_DSN, also the shop and two-database checks; with QUERYLYNX_STORE_TEST_DSN, also the store and advertising checks
+scripts/test-local-postgres.sh # the same checks on a throwaway local server with every fixture; needs PG_BIN
 make binary        # build bin/querylynx
 CGO_ENABLED=0 make check  # build as on Linux, without the macOS keychain: connect uses the password file
 ```
 
-[GitHub Actions](.github/workflows/ci.yml) runs both on pull requests and pushes to `main`. The Postgres check uses a fresh PostgreSQL 17 service container with the same fixture as the quickstart. See [AGENTS.md](AGENTS.md) for shared project decisions and [ROADMAP.md](ROADMAP.md) for milestone acceptance criteria.
+[GitHub Actions](.github/workflows/ci.yml) runs both on pull requests and pushes to `main`. The Postgres check uses a fresh PostgreSQL 17 service container with the quickstart fixtures and the store above. [Test runs](docs/test-runs.md) records which databases passed and how to repeat each run. See [AGENTS.md](AGENTS.md) for shared project decisions and [ROADMAP.md](ROADMAP.md) for milestone acceptance criteria.
 
 ## License
 
